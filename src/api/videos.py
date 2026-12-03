@@ -1,4 +1,4 @@
-"""Video intake and saved transcript retrieval."""
+"""Video intake and saved transcript and analysis retrieval."""
 
 from fastapi import APIRouter, File, Request, UploadFile
 from pydantic import BaseModel
@@ -26,6 +26,17 @@ class TranscriptResponse(BaseModel):
     segments: list[TranscriptSegmentResponse]
 
 
+class AnalysisTopicResponse(BaseModel):
+    topicId: str
+    title: str
+    query: str
+
+
+class VideoAnalysisResponse(BaseModel):
+    videoId: str
+    topics: list[AnalysisTopicResponse]
+
+
 @router.get(
     "/api/videos/{videoId}/transcript",
     response_model=ApiResponse[TranscriptResponse],
@@ -44,6 +55,28 @@ def get_video_transcript(videoId: str, request: Request):
         )
         for segment in transcript.segments
     ]))
+
+
+@router.get(
+    "/api/videos/{videoId}/analysis",
+    response_model=ApiResponse[VideoAnalysisResponse],
+    responses={code: {"model": ApiResponse[None]} for code in (400, 404, 409, 500)},
+    summary="영상 분석 추천 주제 조회",
+    description="저장된 영상 분석 결과의 주제를 반환합니다. 주제가 없으면 빈 배열을 반환합니다. "
+                "영상이 없으면 404, 영상은 있으나 분석 결과가 아직 없으면 409를 반환합니다.",
+)
+def get_video_analysis(videoId: str, request: Request):
+    try:
+        analysis = request.app.state.application_service.get_analysis_by_video_id(videoId)
+    except (OSError, ValueError) as exc:
+        raise AppError(ErrorCode.STORAGE_FAILED, "영상 분석 결과를 읽지 못했습니다.") from exc
+    return ApiResponse.ok(VideoAnalysisResponse(
+        videoId=analysis.video_id,
+        topics=[
+            AnalysisTopicResponse(topicId=topic.id, title=topic.title, query=topic.title)
+            for topic in analysis.topics
+        ],
+    ))
 
 
 @router.post(

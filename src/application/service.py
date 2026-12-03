@@ -234,6 +234,19 @@ class ApplicationService:
         self._require_video(project_id, video_id)
         return self.store.video_data(project_id, video_id, "analysis")
 
+    def get_analysis_by_video_id(self, video_id: str) -> VideoAnalysis:
+        """영상 ID로 저장된 분석을 조회합니다."""
+        video = self.get_video_by_id(video_id)
+        try:
+            analysis = self.get_video_analysis(video.project_id, video.id)
+        except AppError as exc:
+            if exc.code == ErrorCode.NOT_FOUND:
+                raise AppError(ErrorCode.NOT_READY, "영상 분석이 아직 완료되지 않았습니다.") from exc
+            raise
+        if analysis.video_id != video.id:
+            raise AppError(ErrorCode.INVALID_REFERENCE, "영상 분석 결과의 ID가 올바르지 않습니다.")
+        return analysis
+
     def get_project_analysis(self, project_id: str) -> ProjectAnalysis:
         return self.store.project_analysis(project_id)
 
