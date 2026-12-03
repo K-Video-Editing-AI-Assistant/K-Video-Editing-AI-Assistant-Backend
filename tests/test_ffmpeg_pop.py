@@ -4,7 +4,7 @@ import pytest
 from core.models import ShortsTemplate, SubtitleFont, Transcript, TranscriptSegment
 from processing.ffmpeg import (
     _FONTS, FONTS_DIR, LANDSCAPE, SHORTS, FFmpegVideoEditor, SubtitleLook, build_ass, is_emphasis,
-    is_shake, pick_emphasis, pop_lines, pop_text, split_words,
+    pick_emphasis, pop_lines, pop_text, split_words,
 )
 from test_ffmpeg_shorts import _demo_video, _size, make_plan, needs_ffmpeg
 
@@ -15,13 +15,15 @@ def test_split_words_by_length():
 
 
 def test_pop_lines_keeps_lines_short():
-    lines = pop_lines([(0, 4000, "오늘은 정말 맛있는 김치찌개를 끓여 보겠습니다")], 11)
-    assert [" ".join(w[2] for w in line) for line in lines] == ["오늘은 정말 맛있는", "김치찌개를 끓여", "보겠습니다"]
+    lines = pop_lines([(0, 4000, "이번 발표에서는 영상 편집 자동화 기능을 소개하겠습니다")], 11)
+    assert [" ".join(w[2] for w in line) for line in lines] == [
+        "이번 발표에서는 영상", "편집 자동화 기능을", "소개하겠습니다",
+    ]
     assert lines[0][0][0] == 0 and lines[-1][-1][1] == 4000
 
 
 @pytest.mark.parametrize("word, expected", [
-    ("대박", True), ("진짜로", True), ("100만", True), ("3억", True), ("1,000만원", True),
+    ("대박", True), ("진짜로", True), ("100만", False), ("3억", False),
     ("1000원", False), ("1개", False), ("뭐라고?", False), ("와!", True),
     ("와서", False), ("오늘은", False), ("평범한", False),
 ])
@@ -33,7 +35,7 @@ def test_pick_emphasis_uses_rules_then_loudness():
     line = [(0, 1, "그냥"), (1, 2, "대박"), (2, 3, "크게"), (3, 4, "작게")]
     assert pick_emphasis(line, [0, 0, 9, 0]) == {1, 2}
     assert pick_emphasis(line, [0, 0, 3, 0]) == {1}
-    many = [(0, 1, "1만"), (1, 2, "2만"), (2, 3, "3만")]
+    many = [(0, 1, "대박"), (1, 2, "진짜"), (2, 3, "최고")]
     assert len(pick_emphasis(many, [0, 0, 0])) == 2
 
 
@@ -54,16 +56,8 @@ def test_build_ass_pop_uses_font_and_loud_words():
     assert ["&H0000E5FF" in w for w in words] == [False, True, False]
 
 
-@pytest.mark.parametrize("word, expected", [
-    ("뭐?", True), ("왜?", True), ("엥", True), ("진짜?", True), ("뭐", False), ("먹었어?", False),
-])
-def test_is_shake(word, expected):
-    assert is_shake(word) is expected
-
-
-def test_pop_text_shake_and_quiet():
-    shake = pop_text(["뭐?"], set())
-    assert "&H00FF8CC8&" in shake and "\\fax" in shake
+def test_pop_text_quiet():
+    assert "\\fax" not in pop_text(["뭐?"], set())
     quiet = pop_text(["쉿", "조용히"], {0}, quiet=True)
     assert quiet.startswith("{\\fad(200,0)\\alpha&H70&\\fscx80\\fscy80}") and "&H0000E5FF" not in quiet
 

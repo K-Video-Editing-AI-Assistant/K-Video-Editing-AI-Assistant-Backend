@@ -3,7 +3,6 @@
 자막은 계획에 사용자 편집 자막(plan.subtitles)이 있으면 우선 사용하고, 없으면 Whisper 자막을 사용합니다.
 """
 
-import re
 import shutil
 import subprocess
 import tempfile
@@ -73,9 +72,6 @@ _POP_SCALE = 125
 _POP_MAX = 2
 _LOUD_DB = 6.0
 _QUIET_DB = -8.0
-_SHAKE_COLOR = "&H00FF8CC8&"
-_SHAKE_QUESTION = {"왜", "뭐", "어", "응", "네", "엥", "잉", "진짜", "정말"}
-_SHAKE_EXACT = {"엥", "헉", "읭"}
 _EMPHASIS_PREFIX = (
     "대박", "진짜", "완전", "최고", "정말", "엄청", "미쳤", "역대급", "레전드",
     "최악", "충격", "소름", "감동", "놀라", "신기", "인생", "무조건", "절대",
@@ -147,15 +143,9 @@ def is_emphasis(word: str) -> bool:
     core = word.strip(_PUNCT)
     return (
         word.endswith("!")
-        or re.search(r"\d[\d,]*(만|억|조)", core) is not None
         or core in _EMPHASIS_EXACT
         or core.startswith(_EMPHASIS_PREFIX)
     )
-
-
-def is_shake(word: str) -> bool:
-    core = word.strip(_PUNCT)
-    return core in _SHAKE_EXACT or (word.endswith("?") and core in _SHAKE_QUESTION)
 
 
 def word_levels(words: list[SubtitleEvent], audio: np.ndarray, rate: int = 16000) -> list[float]:
@@ -178,16 +168,12 @@ def pop_text(words: list[str], emphasized: set[int], quiet: bool = False) -> str
         return "{\\fad(200,0)\\alpha&H70&\\fscx80\\fscy80}" + " ".join(_ass_text(w) for w in words)
     parts = []
     for i, word in enumerate(words):
-        shake = is_shake(word)
-        size = _POP_SCALE if i in emphasized or shake else 100
-        color = _SHAKE_COLOR if shake else _POP_COLOR if i in emphasized else "&H00FFFFFF&"
+        size = _POP_SCALE if i in emphasized else 100
+        color = _POP_COLOR if i in emphasized else "&H00FFFFFF&"
         pop = (f"{{\\c{color}\\fscx{size * 7 // 10}\\fscy{size * 7 // 10}"
                f"\\t(0,120,\\fscx{size * 108 // 100}\\fscy{size * 108 // 100})"
-               f"\\t(120,200,\\fscx{size}\\fscy{size})")
-        if shake:
-            pop += "".join(f"\\t({t},{t + 60},\\fax{a})" for t, a in
-                           ((200, -0.35), (260, 0.35), (320, -0.25), (380, 0.25), (440, 0)))
-        parts.append(pop + "}" + _ass_text(word))
+               f"\\t(120,200,\\fscx{size}\\fscy{size})}}")
+        parts.append(pop + _ass_text(word))
     return " ".join(parts)
 
 
