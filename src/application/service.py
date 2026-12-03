@@ -21,7 +21,7 @@ from core.interfaces import (
 from core.models import (
     ApprovedEditPlan, EditPlan, JobKind, JobStatus, PlanClip, PlanSubtitle, ProcessedTranscript,
     Project, ProjectAnalysis, RecommendationResult, RenderResult, SearchRequest,
-    ShortsTemplate, SubtitleStyle, Transcript, VideoAnalysis, VideoAsset, new_id, utc_now,
+    ShortsTemplate, SubtitleFont, SubtitleStyle, Transcript, VideoAnalysis, VideoAsset, new_id, utc_now,
 )
 from processing.files import save_upload, validate_upload, write_srt
 
@@ -397,6 +397,10 @@ class ApplicationService:
         *,
         shorts_template: ShortsTemplate | None = None,
         title_lines: tuple[str, ...] = (),
+        subtitle_font: SubtitleFont = SubtitleFont.BLACK_HAN_SANS,
+        subtitle_size: int = 28,
+        subtitle_bold: bool = False,
+        subtitle_box: bool = False,
     ) -> JobStatus:
         """Capture final frontend edits; each job renders its own immutable plan."""
         search, _ = self.get_video_recommendation(video_id, recommendation_id)
@@ -409,6 +413,8 @@ class ApplicationService:
                 id=new_id(), project_id=search.project_id, recommendation_id=recommendation_id,
                 version=1, clips=clips, subtitle_style=subtitle_style,
                 subtitles=subtitles, shorts_template=shorts_template, title_lines=title_lines,
+                subtitle_font=subtitle_font, subtitle_size=subtitle_size,
+                subtitle_bold=subtitle_bold, subtitle_box=subtitle_box,
                 approved_at=utc_now(),
             )
         except ValueError as exc:
