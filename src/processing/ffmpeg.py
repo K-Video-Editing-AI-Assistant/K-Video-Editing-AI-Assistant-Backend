@@ -1,30 +1,38 @@
 """영상처리 담당: 승인된 구간을 잘라 이어 붙이고 자막을 합성합니다.
 
 자막은 계획에 사용자 편집 자막(plan.subtitles)이 있으면 우선 사용하고, 없으면 Whisper 자막을 사용합니다.
-설정: SUBTITLE_FONT, SUBTITLE_FONTS_DIR (.env)
 """
 
-import os
 import shutil
 import subprocess
-import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import dotenv_values
+import numpy as np
 
 from core.errors import AppError, ErrorCode
 from core.interfaces import VideoEditor
 from core.models import (
-    ApprovedEditPlan, PlanClip, PlanSubtitle, RenderResult, ShortsTemplate, SubtitleStyle,
+    ApprovedEditPlan, PlanClip, PlanSubtitle, RenderResult, ShortsTemplate, SubtitleFont,
     Transcript, VideoAsset, new_id,
 )
 from processing.files import probe_video
 
 SubtitleEvent = tuple[int, int, str]
 
-TITLE_FONT = Path(__file__).resolve().parent / "fonts" / "BlackHanSans-Regular.ttf"
+FONTS_DIR = Path(__file__).resolve().parent / "fonts"
+TITLE_FONT = FONTS_DIR / "BlackHanSans-Regular.ttf"
+_FONTS = {
+    SubtitleFont.BLACK_HAN_SANS: ("BlackHanSans-Regular.ttf", "Black Han Sans", 1.0),
+    SubtitleFont.DO_HYEON: ("DoHyeon-Regular.ttf", "Do Hyeon", 0.95),
+    SubtitleFont.JUA: ("Jua-Regular.ttf", "Jua", 0.98),
+    SubtitleFont.SUNFLOWER: ("Sunflower-Bold.ttf", "Sunflower", 0.78),
+    SubtitleFont.BAGEL: ("BagelFatOne-Regular.ttf", "Bagel Fat One", 1.24),
+    SubtitleFont.GOWUN_DODUM: ("GowunDodum-Regular.ttf", "Gowun Dodum", 1.17),
+    SubtitleFont.NANUM_GOTHIC: ("NanumGothic-Bold.ttf", "NanumGothic", 0.86),
+    SubtitleFont.NANUM_MYEONGJO: ("NanumMyeongjo-Bold.ttf", "NanumMyeongjo", 0.91),
+}
 
 
 @dataclass(frozen=True)
@@ -33,26 +41,44 @@ class Layout:
     height: int
     scale: float
     margin_v: int
+    pop_chars: int
 
 
-LANDSCAPE = Layout(640, 360, 1.0, 18)
-SHORTS = Layout(720, 1280, 2.2, 1280 - (1280 + 720 * 9 // 16) // 2 + 22)
+@dataclass(frozen=True)
+class SubtitleLook:
+    font: SubtitleFont = SubtitleFont.BLACK_HAN_SANS
+    size: int = 28
+    bold: bool = False
+    box: bool = False
+
+    @classmethod
+    def of(cls, plan: ApprovedEditPlan) -> "SubtitleLook":
+        return cls(plan.subtitle_font, plan.subtitle_size, plan.subtitle_bold, plan.subtitle_box)
+
+
+LANDSCAPE = Layout(640, 360, 1.0, 18, 16)
+SHORTS = Layout(720, 1280, 2.2, 1280 - (1280 + 720 * 9 // 16) // 2 + 22, 11)
 
 _TEMPLATES = {
     ShortsTemplate.BLACK: dict(bg="0x000000", title=("0xFFFFFF", "0xFFE500")),
     ShortsTemplate.WHITE: dict(bg="0xFFFFFF", title=("0x000000", "0xE61E1E")),
+    ShortsTemplate.NAVY: dict(bg="0x14213D", title=("0xFFFFFF", "0xFFE500")),
 }
 _TITLE_SIZE = 58
 _TITLE_Y = (270, 340)
 
-_STYLES = {
-    SubtitleStyle.BASIC: dict(size=20, bold=0, border=1, outline=1.5, text_color="&H00FFFFFF",
-                              outline_color="&H00000000", back_color="&H00000000"),
-    SubtitleStyle.BOLD: dict(size=26, bold=-1, border=1, outline=2.5, text_color="&H00FFFFFF",
-                             outline_color="&H00000000", back_color="&H00000000"),
-    SubtitleStyle.BOX: dict(size=20, bold=0, border=3, outline=5, text_color="&H00000000",
-                            outline_color="&H00FFFFFF", back_color="&H00FFFFFF"),
-}
+_POP_COLOR = "&H0000E5FF&"
+_POP_SCALE = 125
+_POP_MAX = 2
+_LOUD_DB = 6.0
+_QUIET_DB = -8.0
+_EMPHASIS_PREFIX = (
+    "대박", "진짜", "완전", "최고", "정말", "엄청", "미쳤", "역대급", "레전드",
+    "최악", "충격", "소름", "감동", "놀라", "신기", "인생", "무조건", "절대",
+    "강추", "꿀팁", "필수", "짱", "장난아니", "어마어마", "실화",
+)
+_EMPHASIS_EXACT = {"와", "우와", "헐", "오", "세상에", "어머", "대애박"}
+_PUNCT = "!?.,~…\"'"
 
 
 def subtitle_events(clip: PlanClip, transcript: Transcript | None) -> list[SubtitleEvent]:
@@ -85,12 +111,98 @@ def _slice(items, start_ms: int, end_ms: int) -> list[SubtitleEvent]:
     return events
 
 
+def split_words(start: int, end: int, text: str) -> list[SubtitleEvent]:
+    words = text.split()
+    total = sum(len(w) for w in words)
+    if not total:
+        return []
+    result = []
+    used = 0
+    for word in words:
+        word_start = start + (end - start) * used // total
+        used += len(word)
+        result.append((word_start, start + (end - start) * used // total, word))
+    return result
+
+
+def pop_lines(events: list[SubtitleEvent], max_chars: int) -> list[list[SubtitleEvent]]:
+    lines = []
+    for start, end, text in events:
+        current: list[SubtitleEvent] = []
+        for word in split_words(start, end, text):
+            if current and sum(len(w[2]) + 1 for w in current) + len(word[2]) > max_chars:
+                lines.append(current)
+                current = []
+            current.append(word)
+        if current:
+            lines.append(current)
+    return lines
+
+
+def is_emphasis(word: str) -> bool:
+    core = word.strip(_PUNCT)
+    return (
+        word.endswith("!")
+        or core in _EMPHASIS_EXACT
+        or core.startswith(_EMPHASIS_PREFIX)
+    )
+
+
+def word_levels(words: list[SubtitleEvent], audio: np.ndarray, rate: int = 16000) -> list[float]:
+    levels = []
+    for start, end, _ in words:
+        chunk = audio[start * rate // 1000:end * rate // 1000]
+        rms = float(np.sqrt(np.mean(chunk.astype(np.float64) ** 2))) if chunk.size else 0.0
+        levels.append(20 * np.log10(rms + 1e-6))
+    return levels
+
+
+def pick_emphasis(line: list[SubtitleEvent], loud: list[float]) -> set[int]:
+    ranked = sorted(range(len(line)), key=lambda i: (not is_emphasis(line[i][2]), -loud[i]))
+    chosen = {i for i in ranked if is_emphasis(line[i][2]) or loud[i] >= _LOUD_DB}
+    return set(sorted(chosen, key=ranked.index)[:_POP_MAX])
+
+
+def pop_text(words: list[str], emphasized: set[int], quiet: bool = False) -> str:
+    if quiet:
+        return "{\\fad(200,0)\\alpha&H70&\\fscx80\\fscy80}" + " ".join(_ass_text(w) for w in words)
+    parts = []
+    for i, word in enumerate(words):
+        size = _POP_SCALE if i in emphasized else 100
+        color = _POP_COLOR if i in emphasized else "&H00FFFFFF&"
+        pop = (f"{{\\c{color}\\fscx{size * 7 // 10}\\fscy{size * 7 // 10}"
+               f"\\t(0,120,\\fscx{size * 108 // 100}\\fscy{size * 108 // 100})"
+               f"\\t(120,200,\\fscx{size}\\fscy{size})}}")
+        parts.append(pop + _ass_text(word))
+    return " ".join(parts)
+
+
+def _pop_dialogues(events: list[SubtitleEvent], max_chars: int, audio: np.ndarray | None) -> list[str]:
+    lines = pop_lines(events, max_chars)
+    words = [w for line in lines for w in line]
+    levels = word_levels(words, audio) if audio is not None and audio.size and words else []
+    median = float(np.median(levels)) if len(levels) >= 3 else None
+    result = []
+    index = 0
+    for line in lines:
+        loud = [levels[index + i] - median if median is not None else 0.0 for i in range(len(line))]
+        index += len(line)
+        quiet = median is not None and sum(loud) / len(loud) <= _QUIET_DB
+        text = pop_text([w[2] for w in line], set() if quiet else pick_emphasis(line, loud), quiet)
+        result.append(f"Dialogue: 0,{_ass_time(line[0][0])},{_ass_time(line[-1][1])},Default,,0,0,0,,{text}")
+    return result
+
+
 def build_ass(
-    events: list[SubtitleEvent], style: SubtitleStyle, font: str, layout: Layout = LANDSCAPE,
+    events: list[SubtitleEvent], look: SubtitleLook = SubtitleLook(), layout: Layout = LANDSCAPE,
+    audio: np.ndarray | None = None,
 ) -> str:
-    s = _STYLES[style]
-    size = round(s["size"] * layout.scale)
-    outline = f"{s['outline'] * layout.scale:g}"
+    _, family, fit = _FONTS[look.font]
+    ratio = look.size / 28 * layout.scale
+    outline = f"{3 * ratio:g}"
+    shadow = f"{(6 if look.box else 1.5) * ratio:g}"
+    border = 4 if look.box else 1
+    back = "&H50000000" if look.box else "&H64000000"
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -102,15 +214,14 @@ def build_ass(
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
-        f"Style: Default,{font},{size},{s['text_color']},{s['outline_color']},{s['back_color']},"
-        f"{s['bold']},{s['border']},{outline},0,2,20,20,{layout.margin_v}",
+        f"Style: Default,{family},{round(look.size * fit * layout.scale)},&H00FFFFFF,&H00151515,"
+        f"{back},{-1 if look.bold else 0},{border},{outline},{shadow},2,20,20,{layout.margin_v}",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
-    for start, end, text in events:
-        lines.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{_ass_text(text)}")
-    return "\n".join(lines) + "\n"
+    max_chars = max(4, layout.pop_chars * 28 // look.size)
+    return "\n".join(lines + _pop_dialogues(events, max_chars, audio)) + "\n"
 
 
 def _ass_time(ms: int) -> str:
@@ -126,25 +237,6 @@ def _ass_text(text: str) -> str:
     return " ".join(text.split())
 
 
-def _setting(name: str) -> str | None:
-    values = dotenv_values(Path(__file__).resolve().parents[2] / ".env")
-    return os.environ.get(name) or values.get(name) or None
-
-
-def _default_font() -> str:
-    return _setting("SUBTITLE_FONT") or ("Malgun Gothic" if sys.platform == "win32" else "Noto Sans CJK KR")
-
-
-def _default_fonts_dir() -> Path | None:
-    configured = _setting("SUBTITLE_FONTS_DIR")
-    if configured:
-        return Path(configured)
-    if sys.platform == "win32":
-        folder = Path(os.getenv("WINDIR", "C:/Windows")) / "Fonts"
-        return folder if folder.is_dir() else None
-    return None
-
-
 def title_filters(template: ShortsTemplate, title_lines: tuple[str, ...]) -> list[str]:
     colors = _TEMPLATES[template]["title"]
     bg = _TEMPLATES[template]["bg"]
@@ -155,16 +247,21 @@ def title_filters(template: ShortsTemplate, title_lines: tuple[str, ...]) -> lis
     ]
 
 
-def _filter_path(path: Path) -> str:
-    return "'" + path.as_posix().replace(":", "\\:") + "'"
+def _clip_audio(video: VideoAsset, clip: PlanClip) -> np.ndarray | None:
+    try:
+        result = subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-ss", f"{clip.start_ms / 1000:.3f}", "-t", f"{(clip.end_ms - clip.start_ms) / 1000:.3f}",
+            "-i", str(Path(video.source_path).resolve()),
+            "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-",
+        ], capture_output=True, check=True, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return np.frombuffer(result.stdout, dtype=np.int16)
 
 
 class FFmpegVideoEditor(VideoEditor):
-    VERSION = "ffmpeg-editor-shorts-v1"
-
-    def __init__(self, font: str | None = None, fonts_dir: Path | None = None) -> None:
-        self.font = font or _default_font()
-        self.fonts_dir = fonts_dir if fonts_dir is not None else _default_fonts_dir()
+    VERSION = "ffmpeg-editor-pop-v2"
 
     def render(
         self, videos: tuple[VideoAsset, ...], transcripts: tuple[Transcript, ...],
@@ -183,10 +280,13 @@ class FFmpegVideoEditor(VideoEditor):
         template = plan.shorts_template
         layout = SHORTS if template is not None else LANDSCAPE
         background = _TEMPLATES[template]["bg"] if template is not None else "0x000000"
+        look = SubtitleLook.of(plan)
         output_path = Path(output_path).resolve()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="ai-video-assistant-render-") as tmp:
             folder = Path(tmp)
+            (folder / "fonts").mkdir()
+            shutil.copyfile(FONTS_DIR / _FONTS[look.font][0], folder / "fonts" / _FONTS[look.font][0])
             titles: list[str] = []
             if template is not None and plan.title_lines:
                 shutil.copyfile(TITLE_FONT, folder / "title.ttf")
@@ -206,13 +306,10 @@ class FFmpegVideoEditor(VideoEditor):
                 ])
                 events = events_by_clip[index]
                 if events:
+                    audio = _clip_audio(video, clip) if video.has_audio else None
                     subtitle_name = f"sub_{index:04d}.ass"
-                    (folder / subtitle_name).write_text(
-                        build_ass(events, plan.subtitle_style, self.font, layout), encoding="utf-8"
-                    )
-                    video_filter += f",ass={subtitle_name}"
-                    if self.fonts_dir is not None:
-                        video_filter += f":fontsdir={_filter_path(self.fonts_dir)}"
+                    (folder / subtitle_name).write_text(build_ass(events, look, layout, audio), encoding="utf-8")
+                    video_filter += f",ass={subtitle_name}:fontsdir=fonts"
 
                 duration = (clip.end_ms - clip.start_ms) / 1000
                 piece = folder / f"piece_{index:04d}.mp4"

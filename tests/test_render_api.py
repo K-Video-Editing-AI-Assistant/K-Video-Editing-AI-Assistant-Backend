@@ -106,7 +106,7 @@ def test_original_or_disabled_subtitles(render_client, subtitles, has_transcript
     ({"clips": [{"startSeconds": 0, "endSeconds": 11}]}, 400),
     ({"subtitles": [{"startSeconds": 0, "endSeconds": 4, "text": "초과"}]}, 400),
     ({"recommendationId": "invalid"}, 400),
-    ({"shortsTemplate": "navy"}, 422),
+    ({"shortsTemplate": "red"}, 422),
     ({"titleLines": ["첫째", "둘째", "셋째"]}, 422),
     ({"titleLines": ["가" * 21]}, 422),
     ({"titleLines": ["   "]}, 422),

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from core.models import (
-    ApprovedEditPlan, PlanClip, ShortsTemplate, SubtitleStyle, Transcript, TranscriptSegment,
+    ApprovedEditPlan, PlanClip, ShortsTemplate, Transcript, TranscriptSegment,
     VideoAsset, utc_now,
 )
 from processing.ffmpeg import LANDSCAPE, SHORTS, FFmpegVideoEditor, build_ass, title_filters
@@ -44,24 +44,26 @@ def test_plan_rejects_invalid_title_lines(title_lines):
 
 
 def test_build_ass_scales_for_shorts():
-    ass = build_ass([(0, 1000, "안녕")], SubtitleStyle.BASIC, "Malgun Gothic", SHORTS)
+    ass = build_ass([(0, 1000, "안녕")], layout=SHORTS)
     assert "PlayResX: 720" in ass and "PlayResY: 1280" in ass
     style = next(line for line in ass.splitlines() if line.startswith("Style:"))
-    assert style.startswith("Style: Default,Malgun Gothic,44,")
-    assert style.endswith(f",0,2,20,20,{SHORTS.margin_v}")
+    assert style.startswith("Style: Default,Black Han Sans,62,")
+    assert style.endswith(f",2,20,20,{SHORTS.margin_v}")
 
 
 def test_build_ass_landscape_unchanged():
-    ass = build_ass([(0, 1000, "안녕")], SubtitleStyle.BASIC, "Malgun Gothic", LANDSCAPE)
+    ass = build_ass([(0, 1000, "안녕")], layout=LANDSCAPE)
     assert "PlayResX: 640" in ass
-    assert ",Malgun Gothic,20," in ass
+    assert ",Black Han Sans,28," in ass
 
 
 def test_title_filters_use_template_colors():
     black = title_filters(ShortsTemplate.BLACK, ("보고도", "못 믿을"))
     white = title_filters(ShortsTemplate.WHITE, ("보고도",))
+    navy = title_filters(ShortsTemplate.NAVY, ("보고도",))
     assert len(black) == 2 and "fontcolor=0xFFFFFF" in black[0] and "fontcolor=0xFFE500" in black[1]
     assert len(white) == 1 and "fontcolor=0x000000" in white[0]
+    assert "bordercolor=0x14213D" in navy[0]
     assert all("textfile=" in f and "expansion=none" in f for f in black)
 
 
@@ -100,6 +102,7 @@ def _size(path: Path) -> tuple[int, int]:
     (ShortsTemplate.BLACK, ("보고도", "못 믿을 AI 편집")),
     (ShortsTemplate.WHITE, ("특수문자: 100% 'OK'",)),
     (ShortsTemplate.BLACK, ()),
+    (ShortsTemplate.NAVY, ("네이비",)),
 ])
 def test_render_shorts(tmp_path, template, title_lines):
     transcript = Transcript(

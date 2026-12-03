@@ -6,12 +6,12 @@ from pathlib import Path
 import pytest
 
 from core.models import (
-    ApprovedEditPlan, PlanClip, PlanSubtitle, SubtitleStyle, Transcript, TranscriptSegment,
+    ApprovedEditPlan, PlanClip, PlanSubtitle, SubtitleFont, Transcript, TranscriptSegment,
     VideoAsset, utc_now,
 )
-from processing import ffmpeg
 from processing.ffmpeg import (
-    FFmpegVideoEditor, _ass_text, _ass_time, build_ass, edited_subtitle_events, subtitle_events,
+    FFmpegVideoEditor, SubtitleLook, _ass_text, _ass_time, build_ass, edited_subtitle_events,
+    subtitle_events,
 )
 from processing.files import probe_video
 
@@ -28,14 +28,14 @@ def make_transcript(*segments: tuple[int, int, str], video_id: str = "v1") -> Tr
     )
 
 
-def make_plan(*clips: tuple[int, int], style=SubtitleStyle.BASIC, subtitles=None) -> ApprovedEditPlan:
+def make_plan(*clips: tuple[int, int], subtitles=None, **look) -> ApprovedEditPlan:
     return ApprovedEditPlan(
         id="plan1", project_id="p1", recommendation_id="r1", version=1,
         clips=tuple(
             PlanClip(id=f"c{i}", video_id="v1", start_ms=s, end_ms=e)
             for i, (s, e) in enumerate(clips)
         ),
-        subtitle_style=style, subtitles=subtitles, approved_at=utc_now(),
+        subtitles=subtitles, approved_at=utc_now(), **look,
     )
 
 
@@ -84,23 +84,20 @@ def test_ass_time_and_text():
     assert _ass_text("{굵게}\\N 두  칸") == "(굵게)＼N 두 칸"
 
 
-@pytest.mark.parametrize("style, expected", [
-    (SubtitleStyle.BASIC, ",20,&H00FFFFFF,&H00000000,&H00000000,0,1,1.5,"),
-    (SubtitleStyle.BOLD, ",26,&H00FFFFFF,&H00000000,&H00000000,-1,1,2.5,"),
-    (SubtitleStyle.BOX, ",20,&H00000000,&H00FFFFFF,&H00FFFFFF,0,3,5,"),
+@pytest.mark.parametrize("look, expected", [
+    (SubtitleLook(), "Style: Default,Black Han Sans,28,&H00FFFFFF,&H00151515,&H64000000,0,1,3,1.5,"),
+    (SubtitleLook(SubtitleFont.JUA, 21, bold=True), "Style: Default,Jua,21,&H00FFFFFF,&H00151515,&H64000000,-1,1,2.25,"),
+    (SubtitleLook(box=True), "Style: Default,Black Han Sans,28,&H00FFFFFF,&H00151515,&H50000000,0,4,3,6,"),
 ])
-def test_build_ass_applies_style(style, expected):
-    ass = build_ass([(0, 1500, "안녕하세요")], style, "Malgun Gothic")
-    style_line = next(line for line in ass.splitlines() if line.startswith("Style:"))
-    assert "Malgun Gothic" in style_line
-    assert expected in style_line
-    assert "Dialogue: 0,0:00:00.00,0:00:01.50,Default,,0,0,0,,안녕하세요" in ass
+def test_build_ass_applies_look(look, expected):
+    ass = build_ass([(0, 1500, "안녕하세요")], look)
+    assert expected in ass
+    assert "Dialogue: 0,0:00:00.00,0:00:01.50,Default,,0,0,0,," in ass and ass.rstrip().endswith("안녕하세요")
 
 
-def test_font_is_read_from_env_file(tmp_path, monkeypatch):
-    monkeypatch.delenv("SUBTITLE_FONT", raising=False)
-    monkeypatch.setattr(ffmpeg, "dotenv_values", lambda path: {"SUBTITLE_FONT": "나눔고딕"})
-    assert FFmpegVideoEditor().font == "나눔고딕"
+def test_plan_rejects_invalid_subtitle_size():
+    with pytest.raises(ValueError):
+        make_plan((0, 1000), subtitle_size=100)
 
 
 def _has_ass_filter() -> bool:
@@ -125,11 +122,14 @@ def _demo_video() -> VideoAsset:
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("style", list(SubtitleStyle))
-def test_render_with_whisper_subtitles(tmp_path, monkeypatch, style):
+@pytest.mark.parametrize("look", [
+    {}, {"subtitle_font": SubtitleFont.DO_HYEON, "subtitle_bold": True},
+    {"subtitle_font": SubtitleFont.SUNFLOWER, "subtitle_size": 40, "subtitle_box": True},
+])
+def test_render_with_whisper_subtitles(tmp_path, monkeypatch, look):
     monkeypatch.chdir(DEMO.parents[1])
     transcript = make_transcript((0, 1500, "첫 번째 자막"), (1500, 3000, "두 번째 {자막}"))
-    plan = make_plan((0, 1000), (1200, 2500), style=style)
+    plan = make_plan((0, 1000), (1200, 2500), **look)
     output = tmp_path / "out.mp4"
 
     result = FFmpegVideoEditor().render((_demo_video(),), (transcript,), plan, output)
