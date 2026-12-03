@@ -94,3 +94,60 @@ def test_real_render_api_orders_clips_and_serves_playable_mp4(real_render_client
     saved = client.get(data["fileUrl"] + "?download=true")
     assert saved.content == media.content
     assert saved.headers["content-disposition"].startswith("attachment")
+
+
+@pytest.mark.parametrize("template,dimensions", [
+    ("black", "720x1280"),
+    ("white", "720x1280"),
+    (None, "640x360"),
+])
+def test_real_render_api_applies_shorts_template_and_titles(
+    real_render_client, tmp_path, template, dimensions,
+):
+    if template is not None:
+        filters = subprocess.check_output(["ffmpeg", "-hide_banner", "-filters"], text=True)
+        if not any(" drawtext " in line for line in filters.splitlines()):
+            pytest.skip("FFmpeg drawtext filter required")
+
+    client, service, video, recommendation_id = real_render_client
+    title_regions = []
+    title_cases = ([], ["첫 번째 제목", "두 번째 제목"]) if template is not None else ([],)
+    for index, titles in enumerate(title_cases):
+        response = client.post(f"/api/videos/{video.id}/renders", json={
+            "recommendationId": recommendation_id,
+            "clips": [{"startSeconds": 0, "endSeconds": 1}],
+            "subtitles": [],
+            "shortsTemplate": template,
+            "titleLines": titles,
+        })
+        assert response.status_code == 202, response.text
+        job_id = response.json()["data"]["jobId"]
+        service.scheduler.futures[job_id].result(timeout=30)
+        job = client.get(f"/api/jobs/{job_id}").json()["data"]
+        assert job["state"] == "succeeded", job
+
+        media = client.get(f'/api/videos/{video.id}/renders/{job["resultRef"]}/file')
+        assert media.status_code == 200
+        result = tmp_path / f"result-{index}.mp4"
+        result.write_bytes(media.content)
+        size = subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(result),
+        ], text=True).strip()
+        assert size == dimensions
+
+        if template is not None:
+            title_regions.append([
+                subprocess.check_output([
+                    "ffmpeg", "-v", "error", "-i", str(result),
+                    "-vf", f"crop=720:64:0:{top}", "-frames:v", "1",
+                    "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+                ])
+                for top in (270, 340)
+            ])
+
+    if template is not None:
+        without_titles, with_titles = title_regions
+        for before, after in zip(without_titles, with_titles):
+            assert len(after) == 720 * 64 * 3
+            assert before != after

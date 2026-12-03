@@ -1,15 +1,15 @@
 """Render final frontend edits and expose one media URL for playback or saving."""
 
 from contextlib import contextmanager
-from typing import Self
+from typing import Annotated, Self
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from api.responses import ApiResponse
 from core.errors import AppError, ErrorCode
-from core.models import PlanSubtitle, SubtitleStyle
+from core.models import PlanSubtitle, ShortsTemplate, SubtitleStyle
 
 router = APIRouter(tags=["renders"])
 
@@ -31,6 +31,9 @@ class SubtitleInput(TimeRangeInput):
     text: str = Field(min_length=1, max_length=2000)
 
 
+TitleLine = Annotated[str, StringConstraints(max_length=20, pattern=r"^[^\r\n]*\S[^\r\n]*$")]
+
+
 class RenderInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -38,6 +41,8 @@ class RenderInput(BaseModel):
     clips: list[TimeRangeInput] = Field(min_length=1, max_length=100)
     subtitleStyle: SubtitleStyle = SubtitleStyle.BASIC
     subtitles: list[SubtitleInput] | None = Field(default=None, max_length=10000)
+    shortsTemplate: ShortsTemplate | None = None
+    titleLines: tuple[TitleLine, ...] = Field(default=(), max_length=2)
 
 
 class RenderAccepted(BaseModel):
@@ -68,6 +73,8 @@ def storage_errors():
     summary="최종 편집 영상 생성",
     description="프론트에서 확정한 clips 배열 순서대로 원본 구간을 합칩니다. 시간은 초이며 소수 셋째 자리까지 지원합니다. "
                 "subtitles 시간은 합쳐진 결과 영상 기준입니다. 생략/null은 원본 자막, []는 자막 없이 생성합니다. "
+                "shortsTemplate은 black 또는 white를 지원하며 생략/null이면 가로 영상으로 생성합니다. "
+                "쇼츠 상단에 표시할 titleLines는 최대 2줄, 줄당 20자까지 지원합니다. "
                 "jobId로 기존 작업 상태를 조회하고 succeeded의 resultRef를 renderId로 사용합니다. "
                 "각 요청은 독립된 편집 내용을 사용합니다.",
 )
@@ -81,6 +88,8 @@ def create_render(videoId: str, body: RenderInput, request: Request):
             videoId, body.recommendationId,
             tuple((round(c.startSeconds * 1000), round(c.endSeconds * 1000)) for c in body.clips),
             body.subtitleStyle, subtitles,
+            shorts_template=body.shortsTemplate,
+            title_lines=body.titleLines,
         )
     return ApiResponse.ok(RenderAccepted(videoId=videoId, jobId=job.id))
 

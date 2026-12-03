@@ -21,7 +21,7 @@ from core.interfaces import (
 from core.models import (
     ApprovedEditPlan, EditPlan, JobKind, JobStatus, PlanClip, PlanSubtitle, ProcessedTranscript,
     Project, ProjectAnalysis, RecommendationResult, RenderResult, SearchRequest,
-    SubtitleStyle, Transcript, VideoAnalysis, VideoAsset, new_id, utc_now,
+    ShortsTemplate, SubtitleStyle, Transcript, VideoAnalysis, VideoAsset, new_id, utc_now,
 )
 from processing.files import save_upload, validate_upload, write_srt
 
@@ -394,6 +394,9 @@ class ApplicationService:
         self, video_id: str, recommendation_id: str,
         ranges: tuple[tuple[int, int], ...], subtitle_style: SubtitleStyle,
         subtitles: tuple[PlanSubtitle, ...] | None,
+        *,
+        shorts_template: ShortsTemplate | None = None,
+        title_lines: tuple[str, ...] = (),
     ) -> JobStatus:
         """Capture final frontend edits; each job renders its own immutable plan."""
         search, _ = self.get_video_recommendation(video_id, recommendation_id)
@@ -405,7 +408,8 @@ class ApplicationService:
             plan = ApprovedEditPlan(
                 id=new_id(), project_id=search.project_id, recommendation_id=recommendation_id,
                 version=1, clips=clips, subtitle_style=subtitle_style,
-                subtitles=subtitles, approved_at=utc_now(),
+                subtitles=subtitles, shorts_template=shorts_template, title_lines=title_lines,
+                approved_at=utc_now(),
             )
         except ValueError as exc:
             raise AppError(ErrorCode.INVALID_PLAN, "구간 또는 자막 시간이 올바르지 않습니다.") from exc
