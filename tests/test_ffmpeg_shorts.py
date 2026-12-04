@@ -10,7 +10,7 @@ from core.models import (
     ApprovedEditPlan, PlanClip, ShortsTemplate, Transcript, TranscriptSegment,
     VideoAsset, utc_now,
 )
-from processing.ffmpeg import LANDSCAPE, SHORTS, FFmpegVideoEditor, build_ass, title_filters
+from processing.ffmpeg import _TEMPLATES, LANDSCAPE, SHORTS, FFmpegVideoEditor, SubtitleLook, build_ass, title_filters
 from processing.files import probe_video
 
 DEMO = Path(__file__).resolve().parents[1] / "examples" / "demo.mp4"
@@ -47,8 +47,8 @@ def test_build_ass_scales_for_shorts():
     ass = build_ass([(0, 1000, "안녕")], layout=SHORTS)
     assert "PlayResX: 720" in ass and "PlayResY: 1280" in ass
     style = next(line for line in ass.splitlines() if line.startswith("Style:"))
-    assert style.startswith("Style: Default,Black Han Sans,62,")
-    assert style.endswith(f",2,20,20,{SHORTS.margin_v}")
+    assert style.startswith("Style: Default,Black Han Sans,46,")
+    assert style.endswith(",8,20,20,872")
 
 
 def test_build_ass_landscape_unchanged():
@@ -124,3 +124,9 @@ def test_render_without_template_stays_landscape(tmp_path):
     output = tmp_path / "out.mp4"
     FFmpegVideoEditor().render((_demo_video(),), (None,), make_plan(), output)
     assert _size(output) == (640, 360)
+
+@pytest.mark.parametrize("template", list(ShortsTemplate))
+def test_box_color_follows_template(template):
+    box = _TEMPLATES[template]["box"]
+    ass = build_ass([(0, 1000, "안녕")], SubtitleLook(box=True), SHORTS, box_color=box)
+    assert f",{box},0,4," in ass
