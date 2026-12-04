@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ai.providers.base import AIProcessingError
 from core.errors import AppError, ErrorCode
 from core.models import ProcessedSegment
 
@@ -42,12 +43,11 @@ def _log_usage(response) -> None:
         logger.info("Gemini 토큰 사용 — 입력 %s / 출력 %s / 추론 %s", *values)
 
 
-class GeminiProcessingError(RuntimeError):
+class GeminiProcessingError(AIProcessingError):
     """Gemini 호출 실패 또는 잘못된 응답으로 안전한 결과를 만들 수 없는 경우."""
 
     def __init__(self, message: str, *, retryable: bool = False):
-        super().__init__(message)
-        self.retryable = retryable
+        super().__init__(message, retryable=retryable)
 
 
 class _CorrectedSegment(BaseModel):
@@ -103,8 +103,11 @@ def _gemini_response_schema(
     return clean(schema.model_json_schema())
 
 
-class GeminiTranscriptRefiner:
-    """짧은 자막 구간을 배치로 보내고 교정된 텍스트만 반환합니다."""
+class BatchedTranscriptRefiner:
+    """공통 자막 배치 분할·재시도·동시 실행·ID 검증."""
+
+    provider_name = "AI"
+    error_type = AIProcessingError
 
     MAX_BATCH_SEGMENTS = 16
     MAX_BATCH_CHARACTERS = 6000
@@ -124,7 +127,7 @@ class GeminiTranscriptRefiner:
         for value, upper in ((batch_segments, 128), (batch_characters, 20000), (timeout_seconds, 600)):
             if type(value) is not int or not 1 <= value <= upper:
                 raise ValueError("배치 크기 또는 제한 시간이 허용 범위를 벗어났습니다.")
-        self._cancel_event = ContextVar("gemini_refine_cancel", default=None)
+        self._cancel_event = ContextVar("ai_refine_cancel", default=None)
         self._owns_client = client is None
         self.thinking_level = thinking_level
         self.batch_segments = batch_segments
@@ -136,21 +139,13 @@ class GeminiTranscriptRefiner:
             self.client = client
             return
 
-        if not api_key:
-            raise AppError(ErrorCode.INVALID_INPUT, "Gemini API 키가 없습니다. GEMINI_API_KEY를 설정하세요.")
+        self.client = self._create_client(api_key, timeout_seconds)
 
-        try:
-            from google import genai
-        except ImportError as exc:
-            raise AppError(
-                ErrorCode.INVALID_INPUT,
-                "Gemini SDK가 없습니다. 'python -m pip install google-genai'를 실행하세요.",
-            ) from exc
+    def _create_client(self, api_key: str | None, timeout_seconds: int):
+        raise NotImplementedError
 
-        # 재시도는 배치 단위로 관리합니다. SDK 재시도와 중첩되지 않도록 제한합니다.
-        self.client = genai.Client(
-            api_key=api_key, http_options={"retry_options": {"attempts": 1}, "timeout": timeout_seconds * 1000},
-        )
+    def _send_batch(self, segments: tuple[ProcessedSegment, ...]):
+        raise NotImplementedError
 
     def close(self) -> None:
         if self._owns_client:
@@ -192,8 +187,10 @@ class GeminiTranscriptRefiner:
 
     @staticmethod
     def _is_retryable(exc: Exception) -> bool:
-        code = getattr(exc, "code", None)
-        if code is not None:
+        code = getattr(exc, "status_code", None)
+        if code is None:
+            code = getattr(exc, "code", None)
+        if isinstance(code, int):
             return code in {408, 429, 500, 502, 503, 504}
         if isinstance(exc, (TimeoutError, ConnectionError)):
             return True
@@ -211,31 +208,23 @@ class GeminiTranscriptRefiner:
         cancel = self._cancel_event.get()
         for attempt in range(self.max_retries + 1):
             if cancel is not None and cancel.is_set():
-                raise GeminiProcessingError("다른 배치 실패로 자막 교정 요청을 취소했습니다.")
+                raise self.error_type("다른 배치 실패로 자막 교정 요청을 취소했습니다.")
             try:
-                return self.client.models.generate_content(
-                    model=self.model,
-                    contents=self._make_prompt(segments),
-                    config={
-                        **_generation_options(self.model, self.thinking_level),
-                        "response_mime_type": "application/json",
-                        "response_json_schema": _gemini_response_schema(_CorrectionResponse),
-                    },
-                )
+                return self._send_batch(segments)
             except Exception as exc:
                 retryable = self._is_retryable(exc)
                 if not retryable or attempt == self.max_retries:
-                    raise GeminiProcessingError(
-                        "Gemini API 호출에 실패했습니다.", retryable=retryable,
+                    raise self.error_type(
+                        f"{self.provider_name} API 호출에 실패했습니다.", retryable=retryable,
                     ) from exc
                 delay = min(2 ** attempt + uniform(0, 1), 60)
                 logger.warning(
-                    "Gemini 자막 교정 일시적 요청 오류 — 재시도 %d/%d, %.1f초 후 실행",
+                    f"{self.provider_name} 자막 교정 일시적 요청 오류 — 재시도 %d/%d, %.1f초 후 실행",
                     attempt + 1, self.max_retries, delay,
                 )
                 if cancel is not None:
                     if cancel.wait(delay):
-                        raise GeminiProcessingError("다른 배치 실패로 재시도를 취소했습니다.") from exc
+                        raise self.error_type("다른 배치 실패로 재시도를 취소했습니다.") from exc
                 else:
                     sleep(delay)
 
@@ -249,24 +238,24 @@ class GeminiTranscriptRefiner:
             expected_ids = [str(index) for index in range(len(segments))]
             returned_ids = [segment.id for segment in parsed.segments]
             if returned_ids != expected_ids:
-                raise ValueError("Gemini segment IDs or order changed")
+                raise ValueError(f"{self.provider_name} segment IDs or order changed")
 
             corrected = []
             for original, item in zip(segments, parsed.segments, strict=True):
                 text = " ".join(item.text.split())
                 if not text or len(text) > max(40, len(original.text) * 2):
-                    raise ValueError("Gemini produced an invalid text length")
+                    raise ValueError(f"{self.provider_name} produced an invalid text length")
                 corrected.append(text)
             return tuple(corrected)
         except (ValueError, ValidationError, AttributeError, TypeError) as exc:
-            raise GeminiProcessingError("Gemini 응답의 형식 또는 내용이 올바르지 않습니다.") from exc
+            raise self.error_type(f"{self.provider_name} 응답의 형식 또는 내용이 올바르지 않습니다.") from exc
 
     def refine(self, segments: tuple[ProcessedSegment, ...]) -> tuple[str, ...]:
         """하나라도 실패하면 예외를 발생시켜 전체 규칙 기반 결과로 되돌립니다."""
         batches = tuple(self._batches(segments, self.batch_segments, self.batch_characters))
         started = perf_counter()
         logger.info(
-            "Gemini 자막 교정 시작 — 자막 %d개, 배치 %d개, 동시 요청 수 %d",
+            f"{self.provider_name} 자막 교정 시작 — 자막 %d개, 배치 %d개, 동시 요청 수 %d",
             len(segments), len(batches), self.max_concurrency,
         )
         cancel = Event()
@@ -276,19 +265,19 @@ class GeminiTranscriptRefiner:
             index += 1
             batch_started = perf_counter()
             logger.info(
-                "Gemini 자막 교정 배치 %d/%d 시작 — 자막 %d개, 텍스트 %d자",
+                f"{self.provider_name} 자막 교정 배치 %d/%d 시작 — 자막 %d개, 텍스트 %d자",
                 index, len(batches), len(batch), sum(len(item.text) for item in batch),
             )
             token = self._cancel_event.set(cancel if self.max_concurrency > 1 and len(batches) > 1 else None)
             try:
                 result = self._refine_batch(batch)
-            except GeminiProcessingError as exc:
+            except AIProcessingError as exc:
                 with error_lock:
                     if not first_error:
                         first_error.append(exc)
                     cancel.set()
                 logger.warning(
-                    "Gemini 자막 교정 배치 %d/%d 실패 — 배치 %.1f초, 전체 경과 %.1f초",
+                    f"{self.provider_name} 자막 교정 배치 %d/%d 실패 — 배치 %.1f초, 전체 경과 %.1f초",
                     index, len(batches), perf_counter() - batch_started,
                     perf_counter() - started,
                 )
@@ -296,7 +285,7 @@ class GeminiTranscriptRefiner:
             finally:
                 self._cancel_event.reset(token)
             logger.info(
-                "Gemini 자막 교정 배치 %d/%d 완료 — %.1f초 (응답 검증 포함)",
+                f"{self.provider_name} 자막 교정 배치 %d/%d 완료 — %.1f초 (응답 검증 포함)",
                 index, len(batches), perf_counter() - batch_started,
             )
             return result
@@ -329,15 +318,50 @@ class GeminiTranscriptRefiner:
                 except BaseException as exc:
                     for future in pending:
                         future.cancel()
-                    if isinstance(exc, GeminiProcessingError) and first_error:
+                    if isinstance(exc, AIProcessingError) and first_error:
                         raise first_error[0]
                     raise
         # 이미 실행 중인 HTTP 호출은 중단할 수 없으므로 종료를 기다린 뒤 예외를 전파합니다.
         logger.info(
-            "Gemini 자막 교정 전체 완료 — 배치 %d개, 전체 %.1f초",
+            f"{self.provider_name} 자막 교정 전체 완료 — 배치 %d개, 전체 %.1f초",
             len(batches), perf_counter() - started,
         )
         return tuple(text for batch_result in results for text in batch_result)
+
+
+class GeminiTranscriptRefiner(BatchedTranscriptRefiner):
+    """기존 Google SDK 기반 자막 교정."""
+
+    provider_name = "Gemini"
+    error_type = GeminiProcessingError
+
+    def _create_client(self, api_key: str | None, timeout_seconds: int):
+        if not api_key:
+            raise AppError(ErrorCode.INVALID_INPUT, "Gemini API 키가 없습니다. GEMINI_API_KEY를 설정하세요.")
+
+        try:
+            from google import genai
+        except ImportError as exc:
+            raise AppError(
+                ErrorCode.INVALID_INPUT,
+                "Gemini SDK가 없습니다. 'python -m pip install google-genai'를 실행하세요.",
+            ) from exc
+
+        # 재시도는 배치 단위로 관리합니다. SDK 재시도와 중첩되지 않도록 제한합니다.
+        return genai.Client(
+            api_key=api_key, http_options={"retry_options": {"attempts": 1}, "timeout": timeout_seconds * 1000},
+        )
+
+    def _send_batch(self, segments: tuple[ProcessedSegment, ...]):
+        return self.client.models.generate_content(
+            model=self.model,
+            contents=self._make_prompt(segments),
+            config={
+                **_generation_options(self.model, self.thinking_level),
+                "response_mime_type": "application/json",
+                "response_json_schema": _gemini_response_schema(_CorrectionResponse),
+            },
+        )
 
 
 class GeminiStructuredGenerator:

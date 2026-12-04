@@ -22,6 +22,8 @@ from core.models import (
 )
 
 from ai.config import AIFallbackPolicy, AIProvider, AISettings
+from ai.providers.base import AIProcessingError
+from ai.providers.factory import create_generator
 from ai.providers.gemini import GeminiProcessingError, GeminiStructuredGenerator
 
 
@@ -78,8 +80,11 @@ class LLMContentAnalyzer(ContentAnalyzer):
 
     @property
     def cache_version(self) -> str:
-        if self.settings.provider == AIProvider.GEMINI:
-            return f"{self.GEMINI_VERSION}:{self.settings.gemini_model}:{self.settings.analysis_thinking_level}"
+        if self.settings.uses_llm:
+            version = f"{self.settings.version_prefix(self.GEMINI_VERSION)}:{self.settings.model}:{self.settings.analysis_thinking_level}"
+            if self.settings.provider in (AIProvider.GROQ, AIProvider.NIM):
+                version += f":out{self.settings.output_tokens}"
+            return version
         return self.VERSION
 
     @staticmethod
@@ -165,26 +170,22 @@ class LLMContentAnalyzer(ContentAnalyzer):
         baseline = self._rule_based(transcript)
         if self.settings.provider == AIProvider.RULE_BASED or not transcript.segments:
             return baseline.model_copy(update={"analyzer_version": self.cache_version})
-        if self.settings.provider != AIProvider.GEMINI:
-            raise AppError(ErrorCode.INVALID_INPUT, f"AI 제공자 '{self.settings.provider.value}'는 아직 구현되지 않았습니다.")
-
         if self._generator is None:
-            self._generator = GeminiStructuredGenerator(
-                self.settings.gemini_api_key, self.settings.gemini_model, self.gemini_client,
-                thinking_level=self.settings.analysis_thinking_level,
-                timeout_seconds=self.settings.gemini_timeout_seconds,
+            self._generator = create_generator(
+                self.settings, self.gemini_client, thinking_level=self.settings.analysis_thinking_level,
+                gemini_factory=GeminiStructuredGenerator,
             )
         generator = self._generator
         try:
             response = generator.generate(self._prompt(transcript), _GeminiVideoAnalysis)
-            return self._from_gemini(transcript, response, self.settings.gemini_model).model_copy(
+            return self._from_gemini(transcript, response, self.settings.model).model_copy(
                 update={"analyzer_version": self.cache_version},
             )
-        except (GeminiProcessingError, ValueError) as exc:
+        except (AIProcessingError, ValueError) as exc:
             if self.settings.fallback == AIFallbackPolicy.RULE_BASED:
-                logger.warning("Gemini 영상 분석 실패로 규칙 기반 결과를 사용합니다 (%s).", type(exc).__name__)
-                return baseline.model_copy(update={"analyzer_version": self.FALLBACK_VERSION})
-            raise AppError(ErrorCode.ANALYSIS_FAILED, "Gemini 영상 내용 분석에 실패했습니다.", retryable=True) from exc
+                logger.warning("%s 영상 분석 실패로 규칙 기반 결과를 사용합니다 (%s).", self.settings.provider.value, type(exc).__name__)
+                return baseline.model_copy(update={"analyzer_version": self.settings.fallback_version(self.FALLBACK_VERSION)})
+            raise AppError(ErrorCode.ANALYSIS_FAILED, f"{self.settings.provider.value} 영상 내용 분석에 실패했습니다.", retryable=True) from exc
 
 
 class LLMProjectAnalyzer(ProjectAnalyzer):
@@ -296,17 +297,14 @@ class LLMProjectAnalyzer(ProjectAnalyzer):
         baseline = self._rule_based(project, analyses)
         if self.settings.provider == AIProvider.RULE_BASED or not any(item.topics for item in analyses):
             return baseline
-        if self.settings.provider != AIProvider.GEMINI:
-            raise AppError(ErrorCode.INVALID_INPUT, f"AI 제공자 '{self.settings.provider.value}'는 아직 구현되지 않았습니다.")
-
-        generator = GeminiStructuredGenerator(
-            self.settings.gemini_api_key, self.settings.gemini_model, self.gemini_client,
-        )
+        generator = create_generator(self.settings, self.gemini_client, gemini_factory=GeminiStructuredGenerator)
         try:
             response = generator.generate(self._prompt(project, analyses), _GeminiProjectAnalysis)
             return self._from_gemini(project, analyses, response)
-        except (GeminiProcessingError, ValueError) as exc:
+        except (AIProcessingError, ValueError) as exc:
             if self.settings.fallback == AIFallbackPolicy.RULE_BASED:
-                logger.warning("Gemini 키워드 분석 실패로 규칙 기반 결과를 사용합니다 (%s).", type(exc).__name__)
+                logger.warning("%s 키워드 분석 실패로 규칙 기반 결과를 사용합니다 (%s).", self.settings.provider.value, type(exc).__name__)
                 return baseline
-            raise AppError(ErrorCode.ANALYSIS_FAILED, "Gemini 키워드 분석에 실패했습니다.", retryable=True) from exc
+            raise AppError(ErrorCode.ANALYSIS_FAILED, f"{self.settings.provider.value} 키워드 분석에 실패했습니다.", retryable=True) from exc
+        finally:
+            generator.close()
