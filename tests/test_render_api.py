@@ -161,7 +161,7 @@ def test_original_or_disabled_subtitles(render_client, subtitles, has_transcript
     ({"subtitleBold": "true"}, 422),
     ({"subtitleBox": 1}, 422),
     ({"titleLines": ["첫째", "둘째", "셋째"]}, 422),
-    ({"titleLines": ["가" * 21]}, 422),
+    ({"titleLines": ["가" * 81]}, 422),
     ({"titleLines": ["   "]}, 422),
     ({"titleLines": ["첫째\n둘째"]}, 422),
 ])

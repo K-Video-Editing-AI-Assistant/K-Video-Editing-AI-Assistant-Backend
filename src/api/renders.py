@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from api.responses import ApiResponse
 from core.errors import AppError, ErrorCode
 from core.models import (
-    HexColor, PlanSubtitle, ShortsTemplate, SubtitleFont, SubtitleStyle, TitleRunLine,
+    TITLE_LINE_LIMIT, HexColor, PlanSubtitle, ShortsTemplate, SubtitleFont, SubtitleStyle, TitleRunLine,
     validate_title_runs,
 )
 
@@ -34,7 +34,7 @@ class SubtitleInput(TimeRangeInput):
     text: str = Field(min_length=1, max_length=2000)
 
 
-TitleLine = Annotated[str, StringConstraints(max_length=20, pattern=r"^[^\r\n]*\S[^\r\n]*$")]
+TitleLine = Annotated[str, StringConstraints(max_length=TITLE_LINE_LIMIT, pattern=r"^[^\r\n]*\S[^\r\n]*$")]
 
 
 class RenderInput(BaseModel):
@@ -91,7 +91,7 @@ def storage_errors():
     description="프론트에서 확정한 clips 배열 순서대로 원본 구간을 합칩니다. 시간은 초이며 소수 셋째 자리까지 지원합니다. "
                 "subtitles 시간은 합쳐진 결과 영상 기준입니다. 생략/null은 원본 자막, []는 자막 없이 생성합니다. "
                 "shortsTemplate은 black, white, navy를 지원하며 생략/null이면 가로 영상으로 생성합니다. "
-                "쇼츠 상단에 표시할 titleLines는 최대 2줄, 줄당 20자까지 지원합니다. "
+                "쇼츠 상단에 표시할 titleLines는 최대 2줄, 줄당 80자까지 지원합니다. "
                 "jobId로 기존 작업 상태를 조회하고 succeeded의 resultRef를 renderId로 사용합니다. "
                 "각 요청은 독립된 편집 내용을 사용합니다.",
 )

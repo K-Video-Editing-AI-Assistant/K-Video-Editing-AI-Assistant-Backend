@@ -343,12 +343,15 @@ class PlanSubtitle(TimeRange):
 HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 
 
+TITLE_LINE_LIMIT = 80
+
+
 class TitleRun(ContractModel):
-    text: str = Field(min_length=1, max_length=20)
+    text: str = Field(min_length=1, max_length=TITLE_LINE_LIMIT)
     color: HexColor | None = None
 
 
-TitleRunLine = Annotated[tuple[TitleRun, ...], Field(min_length=1, max_length=20)]
+TitleRunLine = Annotated[tuple[TitleRun, ...], Field(min_length=1, max_length=TITLE_LINE_LIMIT)]
 
 
 def validate_title_runs(
@@ -375,7 +378,7 @@ class EditPlan(ContractModel):
         default=None, description="사용자 편집 자막(결과 영상 기준). None이면 Whisper 자막 사용"
     )
     shorts_template: ShortsTemplate | None = Field(default=None, description="세로 쇼츠 템플릿. None이면 기존 가로 영상")
-    title_lines: tuple[str, ...] = Field(default=(), max_length=2, description="쇼츠 상단 제목(최대 2줄, 줄당 20자)")
+    title_lines: tuple[str, ...] = Field(default=(), max_length=2, description="쇼츠 상단 제목(최대 2줄, 줄당 80자)")
     subtitle_font: SubtitleFont = Field(default=SubtitleFont.BLACK_HAN_SANS, description="자막 글꼴")
     subtitle_size: int = Field(default=28, ge=16, le=48, strict=True, description="자막 크기(가로 640 화면 기준 px)")
     subtitle_bold: bool = Field(default=False, description="자막 굵게")
@@ -400,8 +403,8 @@ class EditPlan(ContractModel):
                 raise ValueError("cannot approve an empty plan")
         elif self.approved_at is not None:
             raise ValueError("draft plan cannot have approved_at")
-        if any(not line.strip() or len(line) > 20 for line in self.title_lines):
-            raise ValueError("title lines must be 1-20 characters")
+        if any(not line.strip() or len(line) > TITLE_LINE_LIMIT for line in self.title_lines):
+            raise ValueError(f"title lines must be 1-{TITLE_LINE_LIMIT} characters")
         validate_title_runs(self.title_lines, self.title_line_runs)
         if self.subtitles:
             total_ms = sum(clip.end_ms - clip.start_ms for clip in self.clips)
