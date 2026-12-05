@@ -95,6 +95,36 @@ def test_shorts_options_reach_renderer(render_client, template):
     assert plan.title_lines == tuple(titles)
 
 
+def test_custom_colors_reach_renderer(render_client):
+    client, service, video, body, captured = render_client
+    complete(client, service, video, {
+        **body,
+        "shortsTemplate": "black",
+        "templateColor": "#12Ab34",
+        "titleLines": ["영상 제목"],
+        "titleLineRuns": [[{"text": "영상", "color": "#00ff00"}, {"text": " 제목"}]],
+    })
+    plan, _ = captured[0]
+    assert plan.template_color == "#12Ab34"
+    assert [(run.text, run.color) for run in plan.title_line_runs[0]] == [
+        ("영상", "#00ff00"), (" 제목", None),
+    ]
+
+
+@pytest.mark.parametrize("update", [
+    {"templateColor": "#123"},
+    {"titleLineRuns": [[{"text": "영상 제목", "color": "red"}]]},
+    {"titleLineRuns": [[{"text": "다른 제목", "color": "#ff0000"}]]},
+])
+def test_invalid_custom_colors_return_422(render_client, update):
+    client, _, video, body, captured = render_client
+    response = client.post(f"/api/videos/{video.id}/renders", json={
+        **body, "shortsTemplate": "black", "titleLines": ["영상 제목"], **update,
+    })
+    assert response.status_code == 422
+    assert not captured
+
+
 @pytest.mark.parametrize("size", [16, 48])
 def test_subtitle_options_reach_renderer(render_client, size):
     client, service, video, body, captured = render_client

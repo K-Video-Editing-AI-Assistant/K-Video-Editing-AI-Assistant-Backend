@@ -9,7 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from api.responses import ApiResponse
 from core.errors import AppError, ErrorCode
-from core.models import PlanSubtitle, ShortsTemplate, SubtitleFont, SubtitleStyle
+from core.models import (
+    HexColor, PlanSubtitle, ShortsTemplate, SubtitleFont, SubtitleStyle, TitleRunLine,
+    validate_title_runs,
+)
 
 router = APIRouter(tags=["renders"])
 
@@ -49,6 +52,13 @@ class RenderInput(BaseModel):
     subtitleBox: bool = Field(default=False, strict=True, description="자막 배경 박스")
     shortsTemplate: ShortsTemplate | None = None
     titleLines: tuple[TitleLine, ...] = Field(default=(), max_length=2)
+    templateColor: HexColor | None = None
+    titleLineRuns: tuple[TitleRunLine, ...] | None = Field(default=None, max_length=2)
+
+    @model_validator(mode="after")
+    def validate_title_colors(self) -> Self:
+        validate_title_runs(self.titleLines, self.titleLineRuns)
+        return self
 
 
 class RenderAccepted(BaseModel):
@@ -96,6 +106,8 @@ def create_render(videoId: str, body: RenderInput, request: Request):
             body.subtitleStyle, subtitles,
             shorts_template=body.shortsTemplate,
             title_lines=body.titleLines,
+            template_color=body.templateColor,
+            title_line_runs=body.titleLineRuns,
             subtitle_font=body.subtitleFont,
             subtitle_size=body.subtitleSize,
             subtitle_bold=body.subtitleBold,

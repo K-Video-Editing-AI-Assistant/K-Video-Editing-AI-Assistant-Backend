@@ -11,10 +11,10 @@
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 
 def new_id() -> str:
@@ -335,6 +335,27 @@ class PlanSubtitle(TimeRange):
     text: str = Field(min_length=1, description="최종 자막 문장")
 
 
+HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
+
+
+class TitleRun(ContractModel):
+    text: str = Field(min_length=1, max_length=20)
+    color: HexColor | None = None
+
+
+TitleRunLine = Annotated[tuple[TitleRun, ...], Field(min_length=1, max_length=20)]
+
+
+def validate_title_runs(
+    title_lines: tuple[str, ...], title_line_runs: tuple[TitleRunLine, ...] | None,
+) -> None:
+    if title_line_runs is None:
+        return
+    run_text = tuple("".join(run.text for run in line) for line in title_line_runs)
+    if run_text != title_lines:
+        raise ValueError("제목 색상 조각을 합친 텍스트가 titleLines와 일치해야 합니다.")
+
+
 class EditPlan(ContractModel):
     """사용자가 조정할 수 있는 계획. 수정 시 서비스가 새 버전을 저장합니다."""
 
@@ -354,6 +375,8 @@ class EditPlan(ContractModel):
     subtitle_size: int = Field(default=28, ge=16, le=48, strict=True, description="자막 크기(가로 640 화면 기준 px)")
     subtitle_bold: bool = Field(default=False, description="자막 굵게")
     subtitle_box: bool = Field(default=False, description="자막 배경 박스")
+    template_color: HexColor | None = None
+    title_line_runs: tuple[TitleRunLine, ...] | None = Field(default=None, max_length=2)
     highlight_words: tuple[str, ...] = Field(default=(), max_length=30, description="자막에서 강조할 주제 단어")
     edit_mode: EditMode = EditMode.PRESERVE_ORDER
     created_at: datetime = Field(default_factory=utc_now)
@@ -374,6 +397,7 @@ class EditPlan(ContractModel):
             raise ValueError("draft plan cannot have approved_at")
         if any(not line.strip() or len(line) > 20 for line in self.title_lines):
             raise ValueError("title lines must be 1-20 characters")
+        validate_title_runs(self.title_lines, self.title_line_runs)
         if self.subtitles:
             total_ms = sum(clip.end_ms - clip.start_ms for clip in self.clips)
             if any(subtitle.end_ms > total_ms for subtitle in self.subtitles):

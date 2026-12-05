@@ -19,9 +19,9 @@ from core.interfaces import (
     Transcriber, VideoEditor,
 )
 from core.models import (
-    ApprovedEditPlan, EditPlan, JobKind, JobStatus, PlanClip, PlanSubtitle, ProcessedTranscript,
+    ApprovedEditPlan, EditPlan, HexColor, JobKind, JobStatus, PlanClip, PlanSubtitle, ProcessedTranscript,
     Project, ProjectAnalysis, RecommendationResult, RenderResult, SearchRequest,
-    ShortsTemplate, SubtitleFont, SubtitleStyle, Transcript, VideoAnalysis, VideoAsset, new_id, utc_now,
+    ShortsTemplate, SubtitleFont, SubtitleStyle, TitleRunLine, Transcript, VideoAnalysis, VideoAsset, new_id, utc_now,
 )
 from processing.files import save_upload, validate_upload, write_srt
 
@@ -410,6 +410,8 @@ class ApplicationService:
         *,
         shorts_template: ShortsTemplate | None = None,
         title_lines: tuple[str, ...] = (),
+        template_color: HexColor | None = None,
+        title_line_runs: tuple[TitleRunLine, ...] | None = None,
         subtitle_font: SubtitleFont = SubtitleFont.BLACK_HAN_SANS,
         subtitle_size: int = 28,
         subtitle_bold: bool = False,
@@ -434,6 +436,7 @@ class ApplicationService:
                 id=new_id(), project_id=search.project_id, recommendation_id=recommendation_id,
                 version=1, clips=clips, subtitle_style=subtitle_style,
                 subtitles=subtitles, shorts_template=shorts_template, title_lines=title_lines,
+                template_color=template_color, title_line_runs=title_line_runs,
                 subtitle_font=subtitle_font, subtitle_size=subtitle_size,
                 subtitle_bold=subtitle_bold, subtitle_box=subtitle_box,
                 highlight_words=highlight_words,
