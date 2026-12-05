@@ -108,7 +108,7 @@ def test_full_ai_flow_keeps_original_references(provider):
     client.chat.completions.create.side_effect = [
         reply({"segments": [{"id": "0", "text": "탄소 흡수 원리."}]}),
         reply({"summary": "탄소 흡수", "topics": [
-            {"title": "탄소 흡수", "description": "원리", "processed_segment_ids": ["0"]},
+            {"title": "산림의 탄소 흡수 작용 원리", "description": "원리", "processed_segment_ids": ["0"]},
         ]}),
         reply({"suggested_title": "탄소 흡수", "clips": [
             {"video_id": "video", "segment_ids": ["source"], "reason": "핵심"},
@@ -192,7 +192,7 @@ def test_versions_are_isolated_and_gemini_compatible():
     assert len({LLMContentAnalyzer(s).cache_version for s in settings}) == 3
     assert len({AITranscriptPreprocessor(settings=s).cache_version for s in settings}) == 3
     assert len({LLMSegmentRecommender(s).llm_version for s in settings}) == 3
-    assert LLMContentAnalyzer(settings[0]).cache_version == f"gemini-content-analyzer-v2:{settings[0].gemini_model}:medium"
+    assert LLMContentAnalyzer(settings[0]).cache_version == f"{LLMContentAnalyzer.GEMINI_VERSION}:{settings[0].gemini_model}:medium"
     assert LLMContentAnalyzer(settings[0]).cache_version != LLMContentAnalyzer(replace(settings[0], gemini_model="other")).cache_version
     assert RuleBasedTranscriptPreprocessor().settings.provider == AIProvider.RULE_BASED
 
@@ -203,7 +203,7 @@ def test_project_analyzer_can_use_selected_provider(provider):
     raw = transcript()
     analysis_client = Mock()
     analysis_client.chat.completions.create.return_value = reply({"summary": "요약", "topics": [
-        {"title": "탄소 흡수", "description": "원리", "processed_segment_ids": ["0"]},
+        {"title": "산림의 탄소 흡수 작용 원리", "description": "원리", "processed_segment_ids": ["0"]},
     ]})
     analyzer = LLMContentAnalyzer(settings, gemini_client=analysis_client)
     try:

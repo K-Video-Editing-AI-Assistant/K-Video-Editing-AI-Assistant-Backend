@@ -1,7 +1,8 @@
+from core.models import MAX_VIDEO_TOPICS, TOPIC_TITLE_MIN_LENGTH, TOPIC_TITLE_MAX_LENGTH, format_topic_title
 """Video intake and saved transcript and analysis retrieval."""
 
 from fastapi import APIRouter, File, Request, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from api.responses import ApiResponse
@@ -28,13 +29,19 @@ class TranscriptResponse(BaseModel):
 
 class AnalysisTopicResponse(BaseModel):
     topicId: str
-    title: str
+    title: str = Field(min_length=TOPIC_TITLE_MIN_LENGTH, max_length=TOPIC_TITLE_MAX_LENGTH)
     query: str
+
+
+class AnalysisKeywordResponse(BaseModel):
+    keyword: str
+    topicIds: tuple[str, ...]
 
 
 class VideoAnalysisResponse(BaseModel):
     videoId: str
     topics: list[AnalysisTopicResponse]
+    suggestedKeywords: list[AnalysisKeywordResponse]
 
 
 @router.get(
@@ -42,7 +49,7 @@ class VideoAnalysisResponse(BaseModel):
     response_model=ApiResponse[TranscriptResponse],
     responses={code: {"model": ApiResponse[None]} for code in (400, 404, 500)},
     summary="영상 전체 자막 조회",
-    description="저장된 원본 자막을 시간순으로 반환합니다. 시간 단위는 초이며, "
+    description="저장된 전처리 자막을 시간순으로 반환합니다. 전처리 결과가 없으면 원본 자막을 사용합니다. 시간 단위는 초이며, "
                 "음성 인식과 AI 처리를 재실행하지 않습니다. 자막이 아직 생성되지 않았으면 404를 반환합니다.",
 )
 def get_video_transcript(videoId: str, request: Request):
@@ -67,14 +74,24 @@ def get_video_transcript(videoId: str, request: Request):
 )
 def get_video_analysis(videoId: str, request: Request):
     try:
-        analysis = request.app.state.application_service.get_analysis_by_video_id(videoId)
+        service = request.app.state.application_service
+        video = service.get_video_by_id(videoId)
+        analysis = service.get_analysis_by_video_id(videoId)
+        keywords = service.get_video_topic_keywords(video.project_id, analysis)
     except (OSError, ValueError) as exc:
         raise AppError(ErrorCode.STORAGE_FAILED, "영상 분석 결과를 읽지 못했습니다.") from exc
     return ApiResponse.ok(VideoAnalysisResponse(
         videoId=analysis.video_id,
+        suggestedKeywords=[
+            AnalysisKeywordResponse(keyword=item.keyword, topicIds=item.topic_ids)
+            for item in keywords
+        ],
         topics=[
-            AnalysisTopicResponse(topicId=topic.id, title=topic.title, query=topic.title)
-            for topic in analysis.topics
+            AnalysisTopicResponse(
+                topicId=topic.id, title=title, query=title,
+            )
+            for topic in analysis.topics[:MAX_VIDEO_TOPICS]
+            if (title := format_topic_title(topic.title, topic.description)) is not None
         ],
     ))
 

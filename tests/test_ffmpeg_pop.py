@@ -3,8 +3,7 @@ import pytest
 
 from core.models import ShortsTemplate, SubtitleFont, Transcript, TranscriptSegment
 from processing.ffmpeg import (
-    _FONTS, FONTS_DIR, LANDSCAPE, SHORTS, FFmpegVideoEditor, SubtitleLook, build_ass, is_emphasis,
-    pick_emphasis, pop_lines, pop_text, split_words, topic_tokens,
+    _FONTS, FONTS_DIR, LANDSCAPE, SHORTS, FFmpegVideoEditor, SubtitleLook, build_ass, pop_lines, split_words,
 )
 from test_ffmpeg_shorts import _demo_video, _size, make_plan, needs_ffmpeg
 
@@ -22,66 +21,41 @@ def test_pop_lines_keeps_lines_short():
     assert lines[0][0][0] == 0 and lines[-1][-1][1] == 4000
 
 
-@pytest.mark.parametrize("word, expected", [
-    ("대박", True), ("진짜로", True), ("100만", False), ("3억", False),
-    ("1000원", False), ("1개", False), ("뭐라고?", False), ("와!", True),
-    ("와서", False), ("오늘은", False), ("평범한", False),
-])
-def test_is_emphasis(word, expected):
-    assert is_emphasis(word) is expected
+def test_build_ass_highlights_only_complete_keywords_without_per_line_limit():
+    look = SubtitleLook(highlight=("고용 유지", "취업", "AI"))
+    ass = build_ass([(0, 3000, "고용 유지, 취업 AI!")], look)
+    assert ass.count("&H002E4DFF&") == 4
+
+    ass = build_ass([(0, 3000, "고용 증가 취업자 진짜!")], look)
+    assert "&H002E4DFF&" not in ass
 
 
-def test_pick_emphasis_uses_rules_then_loudness():
-    line = [(0, 1, "그냥"), (1, 2, "대박"), (2, 3, "크게"), (3, 4, "작게")]
-    assert pick_emphasis(line, [0, 0, 9, 0]) == {1, 2}
-    assert pick_emphasis(line, [0, 0, 4, 0]) == {1}
-    many = [(0, 1, "대박"), (1, 2, "진짜"), (2, 3, "최고")]
-    assert len(pick_emphasis(many, [0, 0, 0])) == 2
+def test_build_ass_ignores_stopwords_from_saved_highlight_keywords():
+    look = SubtitleLook(highlight=("이", "반면", "그리고", "취업", "고용 유지"))
+    ass = build_ass([(0, 5000, "이, 반면! 그리고 취업 및 고용 유지")], look)
+
+    assert ass.count("&H002E4DFF&") == 3
+    for word in ("이,", "반면!", "그리고", "및"):
+        assert rf"{{\alpha&H00&}}{{\c&H00FFFFFF&}}{word}" in ass
 
 
-@pytest.mark.parametrize("word, expected", [
-    ("광합성은", True), ("광합성", True), ("탄소를", True), ("AI가", True), ("광고", False), ("오늘은", False),
-])
-def test_is_emphasis_topic_words(word, expected):
-    topics = topic_tokens(("광합성", "탄소 흡수", "ai"))
-    assert is_emphasis(word, topics) is expected
+def test_build_ass_matches_phrase_across_display_lines():
+    look = SubtitleLook(highlight=("고용 유지",))
+    ass = build_ass([(0, 3000, "앞부분 가나다라 마바사아 고용 유지")], look)
+    assert ass.count("Dialogue:") == 2
+    assert ass.count("&H002E4DFF&") == 2
 
 
-def test_topic_tokens_skip_short_words():
-    assert topic_tokens(("기후 변화", "물", "  ")) == ("기후", "변화")
-
-
-def test_pop_text_marks_emphasis():
-    text = pop_text(["대박", "소식"], {0})
-    assert text.startswith("{\\fad(150,100)}")
-    first, second = text.removeprefix("{\\fad(150,100)}").split(" ")
-    assert first.startswith("{\\c&H002E4DFF&\\fscx128") and "\\t(0,180,\\fscx140" in first and first.endswith("대박")
-    assert second.startswith("{\\c&H00FFFFFF&\\fscx92") and "\\t(0,180,\\fscx100" in second and second.endswith("소식")
-
-
-def test_build_ass_pop_uses_font_and_loud_words():
-    audio = np.zeros(16000 * 3, dtype=np.int16)
-    audio[16000:32000] = 20000
-    ass = build_ass([(0, 3000, "작은 큰소리 작은")], layout=LANDSCAPE, audio=audio)
+def test_build_ass_loudness_changes_only_alpha():
+    audio = np.full(16000 * 3, 8000, dtype=np.int16)
+    audio[:16000] = 100
+    audio[16000:32000] = 22000
+    look = SubtitleLook(highlight=("조용",))
+    ass = build_ass([(0, 3000, "조용 크게 보통")], look, audio=audio)
     assert "Style: Default,Black Han Sans,28," in ass
-    dialogue = next(line for line in ass.splitlines() if line.startswith("Dialogue:"))
-    words = dialogue.split(",,", 1)[1].split(" ")
-    assert ["&H002E4DFF" in w and "\\fscx140" in w for w in words] == [False, True, False]
-
-
-def test_pop_text_quiet():
-    assert "\\fax" not in pop_text(["뭐?"], set())
-    quiet = pop_text(["쉿", "조용히"], {0}, quiet=True)
-    assert quiet.startswith("{\\fad(200,120)\\alpha&H60&\\c&H00E0C4A8&\\fscx65\\fscy65}")
-    assert "&H0000E5FF" not in quiet
-
-
-def test_pop_text_loud_line_and_word():
-    text = pop_text(["진짜", "크게", "말함"], {0, 1}, loud_line=True)
-    keyword, loud, normal = text.removeprefix("{\\fad(150,100)}").split(" ")
-    assert "&H002E4DFF&" in keyword and "\\fscx140" in keyword
-    assert "&H002E4DFF&" in loud and "\\fscx140" in loud
-    assert "&H00FFFFFF&" in normal and "\\fscx115" in normal
+    assert r"{\alpha&H60&}{\c&H00FFFFFF&}{\c&H002E4DFF&}조용" in ass
+    assert r"{\alpha&H00&}{\c&H00FFFFFF&}크게" in ass
+    assert r"\fscx" not in ass
 
 
 def test_build_ass_pop_quiet_line():
@@ -122,7 +96,7 @@ def test_every_font_has_file_and_license(font):
 
 def test_build_ass_highlights_topic_words():
     look = SubtitleLook(highlight=("광합성",))
-    ass = build_ass([(0, 2000, "식물은 광합성을 합니다")], look)
+    ass = build_ass([(0, 2000, "식물은 광합성 중입니다")], look)
     dialogue = next(line for line in ass.splitlines() if line.startswith("Dialogue:"))
     words = dialogue.split(",,", 1)[1].removeprefix("{\\fad(150,100)}").split(" ")
     assert ["&H002E4DFF" in w for w in words] == [False, True, False]

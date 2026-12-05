@@ -28,7 +28,7 @@ def analysis_client(tmp_path):
         assert not service.scheduler.futures
 
 
-@pytest.mark.parametrize("titles", [("탄소 흡수 원리", "산림의 역할"), ()])
+@pytest.mark.parametrize("titles", [("산림의 탄소 흡수 작용 원리", "산림의 탄소 저장과 환경 보호"), ()])
 def test_get_saved_analysis_topics(analysis_client, titles):
     client, service, video = analysis_client
     topics = tuple(
@@ -48,7 +48,7 @@ def test_get_saved_analysis_topics(analysis_client, titles):
     assert response.status_code == 200
     assert response.json() == {
         "success": True,
-        "data": {"videoId": video.id, "topics": [
+        "data": {"videoId": video.id, "suggestedKeywords": [], "topics": [
             {"topicId": topic.id, "title": topic.title, "query": topic.title} for topic in topics
         ]},
         "error": None,

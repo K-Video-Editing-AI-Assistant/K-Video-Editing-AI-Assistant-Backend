@@ -26,7 +26,7 @@ def policy_data():
 
 @pytest.mark.parametrize("target,expected", [
     (60000, [20000, 25000, 15000]),
-    (55000, [20000, 25000, 15000]),  # 60 seconds fits the 10% allowance.
+    (55000, [20000, 25000]),  # The next whole utterance would exceed the target.
     (45000, [20000, 25000]),
     (20000, [20000]),
     (10000, []),  # No utterance can fit without being cut.

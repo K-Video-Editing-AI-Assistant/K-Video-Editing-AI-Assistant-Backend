@@ -13,9 +13,10 @@ import numpy as np
 
 from core.errors import AppError, ErrorCode
 from core.interfaces import VideoEditor
+from core.keywords import matching_keyword_tokens, normalize_keyword_word
 from core.models import (
     ApprovedEditPlan, PlanClip, PlanSubtitle, RenderResult, ShortsTemplate, SubtitleFont,
-    Transcript, VideoAsset, new_id,
+    TitleRunLine, Transcript, VideoAsset, new_id,
 )
 from processing.files import probe_video
 
@@ -32,6 +33,13 @@ _FONTS = {
     SubtitleFont.GOWUN_DODUM: ("GowunDodum-Regular.ttf", "Gowun Dodum", 1.17),
     SubtitleFont.NANUM_GOTHIC: ("NanumGothic-Bold.ttf", "NanumGothic", 0.86),
     SubtitleFont.NANUM_MYEONGJO: ("NanumMyeongjo-Bold.ttf", "NanumMyeongjo", 0.91),
+}
+
+
+_REGULAR_FONTS = {
+    SubtitleFont.SUNFLOWER: "Sunflower-Medium.ttf",
+    SubtitleFont.NANUM_GOTHIC: "NanumGothic-Regular.ttf",
+    SubtitleFont.NANUM_MYEONGJO: "NanumMyeongjo-Regular.ttf",
 }
 
 
@@ -53,6 +61,11 @@ class SubtitleLook:
     box: bool = False
     highlight: tuple[str, ...] = ()
 
+    @property
+    def font_file(self) -> str:
+        default_file = _FONTS[self.font][0]
+        return default_file if self.bold else _REGULAR_FONTS.get(self.font, default_file)
+
     @classmethod
     def of(cls, plan: ApprovedEditPlan) -> "SubtitleLook":
         return cls(plan.subtitle_font, plan.subtitle_size, plan.subtitle_bold, plan.subtitle_box, plan.highlight_words)
@@ -70,21 +83,8 @@ _TITLE_SIZE = 72
 _TITLE_Y = (245, 330)
 
 _POP_COLOR = "&H002E4DFF&"
-_POP_SCALE = 140
-_LOUD_LINE_SCALE = 115
-_QUIET_COLOR = "&H00E0C4A8&"
-_QUIET_SCALE = 65
-_POP_MAX = 2
 _LOUD_DB = 5.0
-_LOUD_LINE_DB = 5.0
 _QUIET_DB = -8.0
-_EMPHASIS_PREFIX = (
-    "대박", "진짜", "완전", "최고", "정말", "엄청", "미쳤", "역대급", "레전드",
-    "최악", "충격", "소름", "감동", "놀라", "신기", "인생", "무조건", "절대",
-    "강추", "꿀팁", "필수", "짱", "장난아니", "어마어마", "실화",
-)
-_EMPHASIS_EXACT = {"와", "우와", "헐", "오", "세상에", "어머", "대애박"}
-_PUNCT = "!?.,~…\"'"
 
 
 def subtitle_events(clip: PlanClip, transcript: Transcript | None) -> list[SubtitleEvent]:
@@ -145,18 +145,15 @@ def pop_lines(events: list[SubtitleEvent], max_chars: int) -> list[list[Subtitle
     return lines
 
 
-def topic_tokens(highlight: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(token for phrase in highlight for token in phrase.split() if len(token) >= 2)
-
-
-def is_emphasis(word: str, topics: tuple[str, ...] = ()) -> bool:
-    core = word.strip(_PUNCT)
-    return (
-        word.endswith("!")
-        or core in _EMPHASIS_EXACT
-        or core.startswith(_EMPHASIS_PREFIX)
-        or (bool(topics) and core.lower().startswith(tuple(t.lower() for t in topics)))
-    )
+def keyword_positions(words: list[SubtitleEvent], keywords: set[tuple[str, ...]]) -> dict[int, int]:
+    raw = [word for _, _, word in words]
+    positions: dict[int, int] = {}
+    for start in range(len(raw)):
+        for keyword in keywords:
+            for offset, length in enumerate(matching_keyword_tokens(raw, start, keyword)):
+                index = start + offset
+                positions[index] = max(positions.get(index, 0), length)
+    return positions
 
 
 def word_levels(words: list[SubtitleEvent], audio: np.ndarray, rate: int = 16000) -> list[float]:
@@ -168,48 +165,44 @@ def word_levels(words: list[SubtitleEvent], audio: np.ndarray, rate: int = 16000
     return levels
 
 
-def pick_emphasis(line: list[SubtitleEvent], loud: list[float], topics: tuple[str, ...] = ()) -> set[int]:
-    ranked = sorted(range(len(line)), key=lambda i: (not is_emphasis(line[i][2], topics), -loud[i]))
-    chosen = {i for i in ranked if is_emphasis(line[i][2], topics) or loud[i] >= _LOUD_DB}
-    return set(sorted(chosen, key=ranked.index)[:_POP_MAX])
-
-
-def pop_text(
-    words: list[str], emphasized: set[int], quiet: bool = False, loud_line: bool = False,
-) -> str:
-    if quiet:
-        return (f"{{\\fad(200,120)\\alpha&H60&\\c{_QUIET_COLOR}\\fscx{_QUIET_SCALE}\\fscy{_QUIET_SCALE}}}"
-                + " ".join(_ass_text(w) for w in words))
-    base = _LOUD_LINE_SCALE if loud_line else 100
-    parts = []
-    for i, word in enumerate(words):
-        if i in emphasized:
-            size, color = _POP_SCALE, _POP_COLOR
-        else:
-            size, color = base, "&H00FFFFFF&"
-        start = size * 92 // 100
-        parts.append(f"{{\\c{color}\\fscx{start}\\fscy{start}\\t(0,180,\\fscx{size}\\fscy{size})}}"
-                     + _ass_text(word))
-    return "{\\fad(150,100)}" + " ".join(parts)
-
-
 def _pop_dialogues(
     events: list[SubtitleEvent], max_chars: int, audio: np.ndarray | None, topics: tuple[str, ...] = (),
 ) -> list[str]:
-    lines = pop_lines(events, max_chars)
-    words = [w for line in lines for w in line]
+    keywords = {tuple(map(normalize_keyword_word, topic.split())) for topic in topics}
+    keywords = {keyword for keyword in keywords if keyword and all(keyword)}
+    lines = []
+    emphasized = {}
+    words = []
+    for event in events:
+        event_lines = pop_lines([event], max_chars)
+        event_words = [word for line in event_lines for word in line]
+        emphasized.update((len(words) + index, length) for index, length in keyword_positions(event_words, keywords).items())
+        words.extend(event_words)
+        lines.extend(event_lines)
+
     levels = word_levels(words, audio) if audio is not None and audio.size and words else []
     median = float(np.median(levels)) if len(levels) >= 3 else None
     result = []
     index = 0
     for line in lines:
-        loud = [levels[index + i] - median if median is not None else 0.0 for i in range(len(line))]
-        index += len(line)
-        average = sum(loud) / len(loud)
-        quiet = median is not None and average <= _QUIET_DB
-        loud_line = median is not None and average >= _LOUD_LINE_DB
-        emphasized = set() if quiet else pick_emphasis(line, loud, topics)
-        text = pop_text([w[2] for w in line], emphasized, quiet, loud_line)
+        parts = []
+        for _, _, word in line:
+            alpha = "00"
+            if median is not None:
+                relative_level = levels[index] - median
+                alpha = "60" if relative_level <= _QUIET_DB else "20" if relative_level < _LOUD_DB else "00"
+            normal = "{\\c&H00FFFFFF&}"
+            length = emphasized.get(index, 0)
+            offset = word.lower().find(normalize_keyword_word(word)) if length else 0
+            text = _ass_text(word)
+            if length and offset >= 0:
+                text = (normal + _ass_text(word[:offset]) + f"{{\\c{_POP_COLOR}}}"
+                        + _ass_text(word[offset:offset + length]) + normal + _ass_text(word[offset + length:]))
+            else:
+                text = normal + text
+            parts.append(f"{{\\alpha&H{alpha}&}}" + text)
+            index += 1
+        text = "{\\fad(150,100)}" + " ".join(parts)
         result.append(f"Dialogue: 0,{_ass_time(line[0][0])},{_ass_time(line[-1][1])},Default,,0,0,0,,{text}")
     return result
 
@@ -236,13 +229,13 @@ def build_ass(
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
         f"Style: Default,{family},{round(look.size * fit * layout.scale)},&H00FFFFFF,&H00151515,"
-        f"{back},{-1 if look.bold else 0},{border},{outline},{shadow},{layout.align},20,20,{layout.margin_v}",
+        f"{back},{-1 if look.bold and look.font in _REGULAR_FONTS else 0},{border},{outline},{shadow},{layout.align},20,20,{layout.margin_v}",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     max_chars = max(4, layout.pop_chars * 28 // look.size)
-    return "\n".join(lines + _pop_dialogues(events, max_chars, audio, topic_tokens(look.highlight))) + "\n"
+    return "\n".join(lines + _pop_dialogues(events, max_chars, audio, look.highlight)) + "\n"
 
 
 def _ass_time(ms: int) -> str:
@@ -258,14 +251,49 @@ def _ass_text(text: str) -> str:
     return " ".join(text.split())
 
 
-def title_filters(template: ShortsTemplate, title_lines: tuple[str, ...]) -> list[str]:
+def title_filters(
+    template: ShortsTemplate, title_lines: tuple[str, ...], skip: frozenset[int] = frozenset(),
+    background: str | None = None,
+) -> list[str]:
     colors = _TEMPLATES[template]["title"]
-    bg = _TEMPLATES[template]["bg"]
+    bg = background or _TEMPLATES[template]["bg"]
     return [
         f"drawtext=fontfile=title.ttf:textfile=title_{i}.txt:expansion=none:fontsize={_TITLE_SIZE}"
         f":fontcolor={colors[i]}:borderw=2:bordercolor={bg}:x=(w-text_w)/2:y={_TITLE_Y[i]}"
-        for i in range(len(title_lines))
+        for i in range(len(title_lines)) if i not in skip
     ]
+
+
+def _ass_rgb(rgb: str) -> str:
+    hex_rgb = rgb[-6:]
+    return f"&H00{hex_rgb[4:6]}{hex_rgb[2:4]}{hex_rgb[:2]}&"
+
+
+def build_title_ass(template: ShortsTemplate, lines: tuple[TitleRunLine, ...], background: str) -> str:
+    colors = _TEMPLATES[template]["title"]
+    border = _ass_rgb(background).rstrip("&")
+    script = [
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {SHORTS.width}",
+        f"PlayResY: {SHORTS.height}", "WrapStyle: 2", "ScaledBorderAndShadow: yes", "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
+        f"Style: Title,Black Han Sans,{_TITLE_SIZE},&H00FFFFFF,{border},&H00000000,0,1,2,0,8,0,0,0",
+        "", "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    for index, line in enumerate(lines):
+        if not any(run.color for run in line):
+            continue
+        position = rf"{{\an8\pos({SHORTS.width // 2},{_TITLE_Y[index]})}}"
+        parts = [position]
+        for run in line:
+            color = _ass_rgb(run.color or colors[index])
+            # Keep spaces at color boundaries and escape ASS control characters.
+            text = run.text.replace(chr(92), "＼").replace("{", "(").replace("}", ")").replace(" ", r"\h")
+            parts.append(rf"{{\c{color}}}" + text)
+        script.append("Dialogue: 0,0:00:00.00,9:59:59.99,Title,,0,0,0,," + "".join(parts))
+    return "\n".join(script) + "\n"
 
 
 def _clip_audio(video: VideoAsset, clip: PlanClip) -> np.ndarray | None:
@@ -301,6 +329,8 @@ class FFmpegVideoEditor(VideoEditor):
         template = plan.shorts_template
         layout = SHORTS if template is not None else LANDSCAPE
         background = _TEMPLATES[template]["bg"] if template is not None else "0x000000"
+        if template is not None and plan.template_color is not None:
+            background = "0x" + plan.template_color[1:]
         look = SubtitleLook.of(plan)
         box_color = _TEMPLATES[template]["box"] if template is not None else "&H50000000"
         output_path = Path(output_path).resolve()
@@ -308,13 +338,22 @@ class FFmpegVideoEditor(VideoEditor):
         with tempfile.TemporaryDirectory(prefix="ai-video-assistant-render-") as tmp:
             folder = Path(tmp)
             (folder / "fonts").mkdir()
-            shutil.copyfile(FONTS_DIR / _FONTS[look.font][0], folder / "fonts" / _FONTS[look.font][0])
+            shutil.copyfile(FONTS_DIR / look.font_file, folder / "fonts" / look.font_file)
             titles: list[str] = []
             if template is not None and plan.title_lines:
                 shutil.copyfile(TITLE_FONT, folder / "title.ttf")
                 for i, line in enumerate(plan.title_lines):
                     (folder / f"title_{i}.txt").write_text(line.strip(), encoding="utf-8")
-                titles = title_filters(template, plan.title_lines)
+                colored_lines = frozenset(
+                    index for index, line in enumerate(plan.title_line_runs or ()) if any(run.color for run in line)
+                )
+                titles = title_filters(template, plan.title_lines, colored_lines, background)
+                if colored_lines and plan.title_line_runs is not None:
+                    shutil.copyfile(TITLE_FONT, folder / "fonts" / TITLE_FONT.name)
+                    (folder / "title.ass").write_text(
+                        build_title_ass(template, plan.title_line_runs, background), encoding="utf-8",
+                    )
+                    titles.append("ass=title.ass:fontsdir=fonts")
             pieces = []
             for index, clip in enumerate(plan.clips):
                 video = by_id[clip.video_id]

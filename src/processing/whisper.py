@@ -12,6 +12,7 @@
     WHISPER_DEVICE=cpu          # cpu / cuda / auto
     WHISPER_COMPUTE_TYPE=int8   # CPU는 int8, GPU는 float16 권장
     WHISPER_LANGUAGE=ko
+    WHISPER_BATCH_SIZE=8        # 1: 기존 경로, 2 이상: 배치 인식
 설치: pip install -e ".[test]"  (처음 실행 시 모델을 자동 다운로드)
 """
 
@@ -46,7 +47,7 @@ RawSegment = tuple[float, float, str]
 
 class WhisperTranscriber(Transcriber):
 
-    IMPLEMENTATION = "faster-whisper-v1"
+    IMPLEMENTATION = "faster-whisper-v2"
     VERSION = IMPLEMENTATION  
 
     _model_cache: dict[tuple[str, str, str], Any] = {}
@@ -84,10 +85,14 @@ class WhisperTranscriber(Transcriber):
         self.language = language or setting("WHISPER_LANGUAGE", "ko")
         self.beam_size = beam_size
         self.vad_filter = vad_filter
+        self.batch_size = int(setting("WHISPER_BATCH_SIZE", "8"))
+        if self.batch_size < 1:
+            raise ValueError("WHISPER_BATCH_SIZE는 1 이상의 정수여야 합니다.")
         self.VERSION = (
             f"{self.IMPLEMENTATION}:{self.model_size}:{self.compute_type}:{self.language}"
         )
-
+        if self.batch_size > 1:
+            self.VERSION += f":batch{self.batch_size}"
 
     def transcribe(self, video: VideoAsset) -> Transcript:
         if not video.has_audio:
@@ -187,13 +192,20 @@ class WhisperTranscriber(Transcriber):
         started = perf_counter()
         logger.info("자막 인식 시작 — 첫 구간이 생성될 때까지 출력이 없을 수 있습니다")
         try:
-            segments, _info = model.transcribe(
+            transcriber = model
+            options = {}
+            if self.batch_size > 1:
+                from faster_whisper import BatchedInferencePipeline
+
+                transcriber = BatchedInferencePipeline(model=model)
+                options["batch_size"] = self.batch_size
+            segments, _info = transcriber.transcribe(
                 audio, language=self.language, beam_size=self.beam_size,
-                vad_filter=self.vad_filter,
+                vad_filter=self.vad_filter, word_timestamps=True, **options,
             )
             result = []
             for seg in segments:
-                result.append((seg.start, seg.end, seg.text))
+                result.extend(self._timed_cues(seg))
                 logger.info(
                     "자막 인식 중: %.1f~%.1f초 — %d개 구간, 경과 %.1f초",
                     seg.start, seg.end, len(result), perf_counter() - started,
@@ -204,6 +216,31 @@ class WhisperTranscriber(Transcriber):
             raise AppError(
                 ErrorCode.TRANSCRIPTION_FAILED, f"음성 인식 실패: {exc}", retryable=True
             ) from exc
+
+    @staticmethod
+    def _timed_cues(segment: Any) -> list[RawSegment]:
+        words = getattr(segment, "words", None)
+        if not words:
+            return [(segment.start, segment.end, segment.text)]
+
+        cues: list[RawSegment] = []
+        start = end = words[0].start
+        parts: list[str] = []
+        for word in words:
+            if parts and end > start and (word.end - start > 3.0 or word.start - end >= 0.35):
+                cues.append((start, end, "".join(parts)))
+                parts = []
+            if not parts:
+                start = word.start
+                end = start
+            parts.append(word.word)
+            end = max(end, word.end)
+        if end > start:
+            cues.append((start, end, "".join(parts)))
+        elif cues:
+            last_start, last_end, text = cues[-1]
+            cues[-1] = (last_start, last_end, text + "".join(parts))
+        return cues or [(segment.start, segment.end, segment.text)]
 
     @staticmethod
     def _to_segments(raw: Iterable[RawSegment], duration_ms: int) -> tuple[TranscriptSegment, ...]:
