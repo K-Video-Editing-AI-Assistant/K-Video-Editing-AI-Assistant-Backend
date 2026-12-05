@@ -19,6 +19,8 @@ from core.models import (
 )
 
 from ai.config import AIFallbackPolicy, AIProvider, AISettings
+from ai.providers.base import AIProcessingError
+from ai.providers.factory import create_generator
 from ai.providers.gemini import GeminiProcessingError, GeminiStructuredGenerator
 
 
@@ -68,7 +70,14 @@ class LLMSegmentRecommender(SegmentRecommender):
 
     @property
     def result_versions(self) -> tuple[str, ...]:
-        return (self.VERSION, self.FALLBACK_VERSION, f"{self.GEMINI_VERSION}:{self.settings.gemini_model}")
+        return (self.VERSION, self.settings.fallback_version(self.FALLBACK_VERSION), self.llm_version)
+
+    @property
+    def llm_version(self) -> str:
+        version = f"{self.settings.version_prefix(self.GEMINI_VERSION)}:{self.settings.model}"
+        if self.settings.provider in (AIProvider.GROQ, AIProvider.NIM):
+            version += f":out{self.settings.output_tokens}"
+        return version
 
     @staticmethod
     def _validate(
@@ -269,20 +278,19 @@ class LLMSegmentRecommender(SegmentRecommender):
         baseline = self._rule_based(request, by_transcript, by_analysis, project_analysis)
         if self.settings.provider == AIProvider.RULE_BASED or not any(by_transcript[v].segments for v in request.video_ids):
             return baseline
-        if self.settings.provider != AIProvider.GEMINI:
-            raise AppError(ErrorCode.INVALID_INPUT, f"AI 제공자 '{self.settings.provider.value}'는 아직 구현되지 않았습니다.")
-
-        generator = GeminiStructuredGenerator(
-            self.settings.gemini_api_key, self.settings.gemini_model, self.gemini_client,
-        )
+        generator = create_generator(self.settings, self.gemini_client, gemini_factory=GeminiStructuredGenerator)
         try:
             response = generator.generate(
                 self._prompt(request, by_transcript, by_analysis), _GeminiRecommendation,
                 omit_array_bounds=True,
             )
-            return self._from_gemini(request, by_transcript, project_analysis, response, self.settings.gemini_model)
-        except (GeminiProcessingError, ValueError) as exc:
+            return self._from_gemini(request, by_transcript, project_analysis, response, self.settings.model).model_copy(
+                update={"recommender_version": self.llm_version},
+            )
+        except (AIProcessingError, ValueError) as exc:
             if self.settings.fallback == AIFallbackPolicy.RULE_BASED:
-                logger.warning("Gemini 자연어 추천 실패로 규칙 기반 결과를 사용합니다 (%s).", type(exc).__name__)
-                return baseline.model_copy(update={"recommender_version": self.FALLBACK_VERSION})
-            raise AppError(ErrorCode.RECOMMENDATION_FAILED, "Gemini 자연어 클립 추천에 실패했습니다.", retryable=True) from exc
+                logger.warning("%s 자연어 추천 실패로 규칙 기반 결과를 사용합니다 (%s).", self.settings.provider.value, type(exc).__name__)
+                return baseline.model_copy(update={"recommender_version": self.settings.fallback_version(self.FALLBACK_VERSION)})
+            raise AppError(ErrorCode.RECOMMENDATION_FAILED, f"{self.settings.provider.value} 자연어 클립 추천에 실패했습니다.", retryable=True) from exc
+        finally:
+            generator.close()
