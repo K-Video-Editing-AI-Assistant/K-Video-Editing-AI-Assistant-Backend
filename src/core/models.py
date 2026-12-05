@@ -188,6 +188,7 @@ class TopicSection(TimeRange):
     title: str = Field(min_length=1, description="주제의 짧은 이름")
     description: str = Field(default="", description="주제 설명")
     source_segment_ids: tuple[str, ...] = Field(min_length=1, description="이 주제의 원본 자막 ID")
+    subtitle_keywords: tuple[str, ...] = ()
 
 
 class VideoAnalysis(ContractModel):
@@ -377,7 +378,7 @@ class EditPlan(ContractModel):
     subtitle_box: bool = Field(default=False, description="자막 배경 박스")
     template_color: HexColor | None = None
     title_line_runs: tuple[TitleRunLine, ...] | None = Field(default=None, max_length=2)
-    highlight_words: tuple[str, ...] = Field(default=(), max_length=30, description="자막에서 강조할 주제 단어")
+    highlight_words: tuple[str, ...] = Field(default=(), description="자막에서 강조할 주제 키워드")
     edit_mode: EditMode = EditMode.PRESERVE_ORDER
     created_at: datetime = Field(default_factory=utc_now)
     approved_at: datetime | None = None

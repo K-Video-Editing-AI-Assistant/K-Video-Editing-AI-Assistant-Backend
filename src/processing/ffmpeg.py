@@ -13,6 +13,7 @@ import numpy as np
 
 from core.errors import AppError, ErrorCode
 from core.interfaces import VideoEditor
+from core.keywords import matching_keyword_tokens, normalize_keyword_word
 from core.models import (
     ApprovedEditPlan, PlanClip, PlanSubtitle, RenderResult, ShortsTemplate, SubtitleFont,
     Transcript, VideoAsset, new_id,
@@ -70,21 +71,8 @@ _TITLE_SIZE = 72
 _TITLE_Y = (245, 330)
 
 _POP_COLOR = "&H002E4DFF&"
-_POP_SCALE = 140
-_LOUD_LINE_SCALE = 115
-_QUIET_COLOR = "&H00E0C4A8&"
-_QUIET_SCALE = 65
-_POP_MAX = 2
 _LOUD_DB = 5.0
-_LOUD_LINE_DB = 5.0
 _QUIET_DB = -8.0
-_EMPHASIS_PREFIX = (
-    "대박", "진짜", "완전", "최고", "정말", "엄청", "미쳤", "역대급", "레전드",
-    "최악", "충격", "소름", "감동", "놀라", "신기", "인생", "무조건", "절대",
-    "강추", "꿀팁", "필수", "짱", "장난아니", "어마어마", "실화",
-)
-_EMPHASIS_EXACT = {"와", "우와", "헐", "오", "세상에", "어머", "대애박"}
-_PUNCT = "!?.,~…\"'"
 
 
 def subtitle_events(clip: PlanClip, transcript: Transcript | None) -> list[SubtitleEvent]:
@@ -145,18 +133,15 @@ def pop_lines(events: list[SubtitleEvent], max_chars: int) -> list[list[Subtitle
     return lines
 
 
-def topic_tokens(highlight: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(token for phrase in highlight for token in phrase.split() if len(token) >= 2)
-
-
-def is_emphasis(word: str, topics: tuple[str, ...] = ()) -> bool:
-    core = word.strip(_PUNCT)
-    return (
-        word.endswith("!")
-        or core in _EMPHASIS_EXACT
-        or core.startswith(_EMPHASIS_PREFIX)
-        or (bool(topics) and core.lower().startswith(tuple(t.lower() for t in topics)))
-    )
+def keyword_positions(words: list[SubtitleEvent], keywords: set[tuple[str, ...]]) -> dict[int, int]:
+    raw = [word for _, _, word in words]
+    positions: dict[int, int] = {}
+    for start in range(len(raw)):
+        for keyword in keywords:
+            for offset, length in enumerate(matching_keyword_tokens(raw, start, keyword)):
+                index = start + offset
+                positions[index] = max(positions.get(index, 0), length)
+    return positions
 
 
 def word_levels(words: list[SubtitleEvent], audio: np.ndarray, rate: int = 16000) -> list[float]:
@@ -168,48 +153,44 @@ def word_levels(words: list[SubtitleEvent], audio: np.ndarray, rate: int = 16000
     return levels
 
 
-def pick_emphasis(line: list[SubtitleEvent], loud: list[float], topics: tuple[str, ...] = ()) -> set[int]:
-    ranked = sorted(range(len(line)), key=lambda i: (not is_emphasis(line[i][2], topics), -loud[i]))
-    chosen = {i for i in ranked if is_emphasis(line[i][2], topics) or loud[i] >= _LOUD_DB}
-    return set(sorted(chosen, key=ranked.index)[:_POP_MAX])
-
-
-def pop_text(
-    words: list[str], emphasized: set[int], quiet: bool = False, loud_line: bool = False,
-) -> str:
-    if quiet:
-        return (f"{{\\fad(200,120)\\alpha&H60&\\c{_QUIET_COLOR}\\fscx{_QUIET_SCALE}\\fscy{_QUIET_SCALE}}}"
-                + " ".join(_ass_text(w) for w in words))
-    base = _LOUD_LINE_SCALE if loud_line else 100
-    parts = []
-    for i, word in enumerate(words):
-        if i in emphasized:
-            size, color = _POP_SCALE, _POP_COLOR
-        else:
-            size, color = base, "&H00FFFFFF&"
-        start = size * 92 // 100
-        parts.append(f"{{\\c{color}\\fscx{start}\\fscy{start}\\t(0,180,\\fscx{size}\\fscy{size})}}"
-                     + _ass_text(word))
-    return "{\\fad(150,100)}" + " ".join(parts)
-
-
 def _pop_dialogues(
     events: list[SubtitleEvent], max_chars: int, audio: np.ndarray | None, topics: tuple[str, ...] = (),
 ) -> list[str]:
-    lines = pop_lines(events, max_chars)
-    words = [w for line in lines for w in line]
+    keywords = {tuple(map(normalize_keyword_word, topic.split())) for topic in topics}
+    keywords = {keyword for keyword in keywords if keyword and all(keyword)}
+    lines = []
+    emphasized = {}
+    words = []
+    for event in events:
+        event_lines = pop_lines([event], max_chars)
+        event_words = [word for line in event_lines for word in line]
+        emphasized.update((len(words) + index, length) for index, length in keyword_positions(event_words, keywords).items())
+        words.extend(event_words)
+        lines.extend(event_lines)
+
     levels = word_levels(words, audio) if audio is not None and audio.size and words else []
     median = float(np.median(levels)) if len(levels) >= 3 else None
     result = []
     index = 0
     for line in lines:
-        loud = [levels[index + i] - median if median is not None else 0.0 for i in range(len(line))]
-        index += len(line)
-        average = sum(loud) / len(loud)
-        quiet = median is not None and average <= _QUIET_DB
-        loud_line = median is not None and average >= _LOUD_LINE_DB
-        emphasized = set() if quiet else pick_emphasis(line, loud, topics)
-        text = pop_text([w[2] for w in line], emphasized, quiet, loud_line)
+        parts = []
+        for _, _, word in line:
+            alpha = "00"
+            if median is not None:
+                relative_level = levels[index] - median
+                alpha = "60" if relative_level <= _QUIET_DB else "20" if relative_level < _LOUD_DB else "00"
+            normal = "{\\c&H00FFFFFF&}"
+            length = emphasized.get(index, 0)
+            offset = word.lower().find(normalize_keyword_word(word)) if length else 0
+            text = _ass_text(word)
+            if length and offset >= 0:
+                text = (normal + _ass_text(word[:offset]) + f"{{\\c{_POP_COLOR}}}"
+                        + _ass_text(word[offset:offset + length]) + normal + _ass_text(word[offset + length:]))
+            else:
+                text = normal + text
+            parts.append(f"{{\\alpha&H{alpha}&}}" + text)
+            index += 1
+        text = "{\\fad(150,100)}" + " ".join(parts)
         result.append(f"Dialogue: 0,{_ass_time(line[0][0])},{_ass_time(line[-1][1])},Default,,0,0,0,,{text}")
     return result
 
@@ -242,7 +223,7 @@ def build_ass(
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     max_chars = max(4, layout.pop_chars * 28 // look.size)
-    return "\n".join(lines + _pop_dialogues(events, max_chars, audio, topic_tokens(look.highlight))) + "\n"
+    return "\n".join(lines + _pop_dialogues(events, max_chars, audio, look.highlight)) + "\n"
 
 
 def _ass_time(ms: int) -> str:

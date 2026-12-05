@@ -32,9 +32,15 @@ class AnalysisTopicResponse(BaseModel):
     query: str
 
 
+class AnalysisKeywordResponse(BaseModel):
+    keyword: str
+    topicIds: tuple[str, ...]
+
+
 class VideoAnalysisResponse(BaseModel):
     videoId: str
     topics: list[AnalysisTopicResponse]
+    suggestedKeywords: list[AnalysisKeywordResponse]
 
 
 @router.get(
@@ -67,11 +73,18 @@ def get_video_transcript(videoId: str, request: Request):
 )
 def get_video_analysis(videoId: str, request: Request):
     try:
-        analysis = request.app.state.application_service.get_analysis_by_video_id(videoId)
+        service = request.app.state.application_service
+        video = service.get_video_by_id(videoId)
+        analysis = service.get_analysis_by_video_id(videoId)
+        keywords = service.get_video_topic_keywords(video.project_id, analysis)
     except (OSError, ValueError) as exc:
         raise AppError(ErrorCode.STORAGE_FAILED, "영상 분석 결과를 읽지 못했습니다.") from exc
     return ApiResponse.ok(VideoAnalysisResponse(
         videoId=analysis.video_id,
+        suggestedKeywords=[
+            AnalysisKeywordResponse(keyword=item.keyword, topicIds=item.topic_ids)
+            for item in keywords
+        ],
         topics=[
             AnalysisTopicResponse(topicId=topic.id, title=topic.title, query=topic.title)
             for topic in analysis.topics

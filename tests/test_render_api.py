@@ -8,7 +8,7 @@ from api.main import create_app
 from application.config import Settings
 from core.models import (
     Project, VideoAsset, SearchRequest, RecommendationResult, RenderResult,
-    Transcript, new_id,
+    Transcript, KeywordSuggestion, ProjectAnalysis, new_id,
 )
 
 
@@ -214,3 +214,19 @@ def test_failed_generation_and_missing_file(render_client):
     status = client.get(f"/api/jobs/{job_id}")
     assert status.json()["data"]["state"] == "failed"
     assert "private details" not in status.text
+
+
+@pytest.mark.parametrize("topic_id", ["selected", None, "unknown"])
+def test_final_render_uses_only_selected_topic_keywords(render_client, topic_id):
+    client, service, video, body, captured = render_client
+    selected = tuple(f"키워드{index}" for index in range(35))
+    service.store.save_project_analysis(ProjectAnalysis(
+        id=new_id(), project_id=video.project_id, video_analysis_ids=(new_id(),),
+        suggested_keywords=(
+            KeywordSuggestion(keyword="다른 주제", topic_ids=("other",)),
+            *(KeywordSuggestion(keyword=word, topic_ids=("selected",)) for word in selected),
+        ),
+    ))
+
+    complete(client, service, video, {**body, "topicId": topic_id})
+    assert captured[0][0].highlight_words == (selected if topic_id == "selected" else ())

@@ -41,6 +41,7 @@ class RenderInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     recommendationId: str
+    topicId: str | None = Field(default=None, min_length=1, description="선택한 추천 주제 ID")
     clips: list[TimeRangeInput] = Field(min_length=1, max_length=100)
     subtitleStyle: SubtitleStyle = SubtitleStyle.BASIC
     subtitles: list[SubtitleInput] | None = Field(default=None, max_length=10000)
@@ -104,6 +105,7 @@ def create_render(videoId: str, body: RenderInput, request: Request):
             videoId, body.recommendationId,
             tuple((round(c.startSeconds * 1000), round(c.endSeconds * 1000)) for c in body.clips),
             body.subtitleStyle, subtitles,
+            topic_id=body.topicId,
             shorts_template=body.shortsTemplate,
             title_lines=body.titleLines,
             template_color=body.templateColor,
