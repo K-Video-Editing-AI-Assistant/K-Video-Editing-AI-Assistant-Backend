@@ -48,7 +48,7 @@ class VideoAnalysisResponse(BaseModel):
     response_model=ApiResponse[TranscriptResponse],
     responses={code: {"model": ApiResponse[None]} for code in (400, 404, 500)},
     summary="영상 전체 자막 조회",
-    description="저장된 원본 자막을 시간순으로 반환합니다. 시간 단위는 초이며, "
+    description="저장된 전처리 자막을 시간순으로 반환합니다. 전처리 결과가 없으면 원본 자막을 사용합니다. 시간 단위는 초이며, "
                 "음성 인식과 AI 처리를 재실행하지 않습니다. 자막이 아직 생성되지 않았으면 404를 반환합니다.",
 )
 def get_video_transcript(videoId: str, request: Request):

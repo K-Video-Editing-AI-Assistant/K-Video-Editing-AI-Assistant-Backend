@@ -22,7 +22,7 @@ from core.interfaces import (
 from core.models import (
     ApprovedEditPlan, EditPlan, HexColor, JobKind, JobStatus, KeywordSuggestion, PlanClip, PlanSubtitle, ProcessedTranscript,
     Project, ProjectAnalysis, RecommendationResult, RenderResult, SearchRequest,
-    ShortsTemplate, SubtitleFont, SubtitleStyle, TitleRunLine, Transcript, VideoAnalysis, VideoAsset, new_id, utc_now,
+    ShortsTemplate, SubtitleFont, SubtitleStyle, TitleRunLine, Transcript, TranscriptSegment, VideoAnalysis, VideoAsset, new_id, utc_now,
 )
 from processing.files import save_upload, validate_upload, write_srt
 
@@ -224,12 +224,33 @@ class ApplicationService:
         self._require_video(project_id, video_id)
         return self.store.video_data(project_id, video_id, "transcript")
 
+    def _saved_processed_transcript(
+        self, project_id: str, transcript: Transcript,
+    ) -> ProcessedTranscript | None:
+        try:
+            processed = self.store.video_data(project_id, transcript.video_id, "processed")
+        except AppError as exc:
+            if exc.code != ErrorCode.NOT_FOUND:
+                raise
+            return None
+        if processed.source_transcript_id != transcript.id:
+            return None
+        self._validate_processed(transcript, processed)
+        return processed
+
     def get_transcript_by_video_id(self, video_id: str) -> Transcript:
-        """영상 ID로 저장된 원본 자막을 조회합니다. 음성 인식은 재실행하지 않습니다."""
+        """저장된 자막 중 전처리된 구간을 우선 사용합니다."""
         video = self.get_video_by_id(video_id)
         transcript = self.get_transcript(video.project_id, video.id)
         self._validate_transcript(video, transcript)
-        return transcript
+        processed = self._saved_processed_transcript(video.project_id, transcript)
+        if processed is None:
+            return transcript
+        return transcript.model_copy(update={"segments": tuple(
+            TranscriptSegment(id=segment.id, start_ms=segment.start_ms,
+                              end_ms=segment.end_ms, text=segment.text)
+            for segment in processed.segments
+        )})
 
     def get_video_analysis(self, project_id: str, video_id: str) -> VideoAnalysis:
         self._require_video(project_id, video_id)
@@ -262,7 +283,14 @@ class ApplicationService:
         if transcript.id != analysis.transcript_id:
             return ()
 
+        processed = self._saved_processed_transcript(project_id, transcript)
         segments = {segment.id: segment.text for segment in transcript.segments}
+        if processed is not None:
+            segments = {
+                source_id: segment.text
+                for segment in processed.segments
+                for source_id in segment.source_segment_ids
+            }
         topic_ids_by_keyword: dict[str, dict[str, None]] = {}
         for topic in analysis.topics:
             candidates = (*topic.subtitle_keywords, *topic.title.split())
@@ -481,7 +509,7 @@ class ApplicationService:
             )
         except ValueError as exc:
             raise AppError(ErrorCode.INVALID_PLAN, "구간 또는 자막 시간이 올바르지 않습니다.") from exc
-        transcript = self.get_transcript(video.project_id, video.id) if subtitles is None else None
+        transcript = self.get_transcript_by_video_id(video.id) if subtitles is None else None
         self.store.save_plan(plan)
 
         def generate() -> str:
