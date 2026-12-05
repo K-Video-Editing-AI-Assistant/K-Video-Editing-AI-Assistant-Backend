@@ -8,13 +8,14 @@
 - 실제 프로젝트/영상/자막 간의 참조 관계는 application 계층에서 검증합니다.
 """
 
+import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 
 def new_id() -> str:
@@ -188,6 +189,37 @@ class TopicSection(TimeRange):
     title: str = Field(min_length=1, description="주제의 짧은 이름")
     description: str = Field(default="", description="주제 설명")
     source_segment_ids: tuple[str, ...] = Field(min_length=1, description="이 주제의 원본 자막 ID")
+    subtitle_keywords: tuple[str, ...] = ()
+
+
+MAX_VIDEO_TOPICS = 5
+TOPIC_TITLE_MIN_LENGTH = 12
+TOPIC_TITLE_MAX_LENGTH = 20
+
+
+def format_topic_title(title: str, *context: str) -> str | None:
+    normalized = " ".join(title.split())
+    # Recover the original title from older results that used fixed suffixes.
+    for suffix in (" 핵심 정리", " 관련 주요 내용 요약"):
+        if normalized.endswith(suffix) and len(normalized.removesuffix(suffix)) < TOPIC_TITLE_MIN_LENGTH:
+            normalized = normalized.removesuffix(suffix)
+            break
+    if normalized == "영상의 핵심 내용 정리":
+        normalized = ""
+
+    # Only consider complete source sentences instead of slicing a long one.
+    candidates = [normalized]
+    for passage in context:
+        candidates.extend(re.split(r"(?<=[.!?。！？])\s+|[\r\n]+", passage))
+    for candidate in candidates:
+        candidate = " ".join(candidate.split()).rstrip(" .!?。！？…")
+        candidate = re.sub(r"(점검|확인|검토|대응|분석|개선|비교)[과와]$", r"\1", candidate)
+        candidate = re.sub(r" (및|그리고|또는|혹은)$", "", candidate)
+        if re.search(r"(?: 대응한| 위한| 대한| 관한| 사후| 수능과| 감독과| 확보와 수능)$", candidate):
+            continue
+        if TOPIC_TITLE_MIN_LENGTH <= len(candidate) <= TOPIC_TITLE_MAX_LENGTH:
+            return candidate
+    return None
 
 
 class VideoAnalysis(ContractModel):
@@ -248,7 +280,8 @@ class SearchRequest(ContractModel):
     video_ids: tuple[str, ...] = Field(min_length=1, description="요청에서 검색할 원본 영상 ID")
     query: str = Field(min_length=1, description="사용자 자연어 요청")
     max_clips: int = Field(default=5, ge=1, le=20, strict=True, description="최대 추천 구간 수")
-    target_duration_ms: int | None = Field(default=None, gt=0, strict=True, description="전체 추천 구간의 목표 합산 길이(ms). 발언 경계에 따라 실제 길이는 달라질 수 있습니다.")
+    target_duration_ms: int | None = Field(default=None, gt=0, strict=True, description="전체 추천 구간의 최대 합산 길이(ms).")
+    require_exact_duration: bool = False
     edit_mode: EditMode = EditMode.PRESERVE_ORDER
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -335,6 +368,27 @@ class PlanSubtitle(TimeRange):
     text: str = Field(min_length=1, description="최종 자막 문장")
 
 
+HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
+
+
+class TitleRun(ContractModel):
+    text: str = Field(min_length=1, max_length=20)
+    color: HexColor | None = None
+
+
+TitleRunLine = Annotated[tuple[TitleRun, ...], Field(min_length=1, max_length=20)]
+
+
+def validate_title_runs(
+    title_lines: tuple[str, ...], title_line_runs: tuple[TitleRunLine, ...] | None,
+) -> None:
+    if title_line_runs is None:
+        return
+    run_text = tuple("".join(run.text for run in line) for line in title_line_runs)
+    if run_text != title_lines:
+        raise ValueError("제목 색상 조각을 합친 텍스트가 titleLines와 일치해야 합니다.")
+
+
 class EditPlan(ContractModel):
     """사용자가 조정할 수 있는 계획. 수정 시 서비스가 새 버전을 저장합니다."""
 
@@ -354,7 +408,9 @@ class EditPlan(ContractModel):
     subtitle_size: int = Field(default=28, ge=16, le=48, strict=True, description="자막 크기(가로 640 화면 기준 px)")
     subtitle_bold: bool = Field(default=False, description="자막 굵게")
     subtitle_box: bool = Field(default=False, description="자막 배경 박스")
-    highlight_words: tuple[str, ...] = Field(default=(), max_length=30, description="자막에서 강조할 주제 단어")
+    template_color: HexColor | None = None
+    title_line_runs: tuple[TitleRunLine, ...] | None = Field(default=None, max_length=2)
+    highlight_words: tuple[str, ...] = Field(default=(), description="자막에서 강조할 주제 키워드")
     edit_mode: EditMode = EditMode.PRESERVE_ORDER
     created_at: datetime = Field(default_factory=utc_now)
     approved_at: datetime | None = None
@@ -374,6 +430,7 @@ class EditPlan(ContractModel):
             raise ValueError("draft plan cannot have approved_at")
         if any(not line.strip() or len(line) > 20 for line in self.title_lines):
             raise ValueError("title lines must be 1-20 characters")
+        validate_title_runs(self.title_lines, self.title_line_runs)
         if self.subtitles:
             total_ms = sum(clip.end_ms - clip.start_ms for clip in self.clips)
             if any(subtitle.end_ms > total_ms for subtitle in self.subtitles):

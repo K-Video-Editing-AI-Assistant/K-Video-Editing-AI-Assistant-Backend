@@ -13,15 +13,16 @@ from application.jobs import JobScheduler
 from application.plans import PlanService
 from application.storage import ProjectStore
 from core.errors import AppError, ErrorCode
+from core.keywords import KEYWORD_STOPWORDS, matching_keyword_tokens, normalize_keyword_word
 from core.recommendations import validate_and_limit_recommendation
 from core.interfaces import (
     ContentAnalyzer, ProjectAnalyzer, SegmentRecommender, TranscriptPreprocessor,
     Transcriber, VideoEditor,
 )
 from core.models import (
-    ApprovedEditPlan, EditPlan, JobKind, JobStatus, PlanClip, PlanSubtitle, ProcessedTranscript,
+    ApprovedEditPlan, EditPlan, HexColor, JobKind, JobStatus, KeywordSuggestion, PlanClip, PlanSubtitle, ProcessedTranscript,
     Project, ProjectAnalysis, RecommendationResult, RenderResult, SearchRequest,
-    ShortsTemplate, SubtitleFont, SubtitleStyle, Transcript, VideoAnalysis, VideoAsset, new_id, utc_now,
+    ShortsTemplate, SubtitleFont, SubtitleStyle, TitleRunLine, Transcript, TranscriptSegment, VideoAnalysis, VideoAsset, new_id, utc_now,
 )
 from processing.files import save_upload, validate_upload, write_srt
 
@@ -223,12 +224,33 @@ class ApplicationService:
         self._require_video(project_id, video_id)
         return self.store.video_data(project_id, video_id, "transcript")
 
+    def _saved_processed_transcript(
+        self, project_id: str, transcript: Transcript,
+    ) -> ProcessedTranscript | None:
+        try:
+            processed = self.store.video_data(project_id, transcript.video_id, "processed")
+        except AppError as exc:
+            if exc.code != ErrorCode.NOT_FOUND:
+                raise
+            return None
+        if processed.source_transcript_id != transcript.id:
+            return None
+        self._validate_processed(transcript, processed)
+        return processed
+
     def get_transcript_by_video_id(self, video_id: str) -> Transcript:
-        """영상 ID로 저장된 원본 자막을 조회합니다. 음성 인식은 재실행하지 않습니다."""
+        """저장된 자막 중 전처리된 구간을 우선 사용합니다."""
         video = self.get_video_by_id(video_id)
         transcript = self.get_transcript(video.project_id, video.id)
         self._validate_transcript(video, transcript)
-        return transcript
+        processed = self._saved_processed_transcript(video.project_id, transcript)
+        if processed is None:
+            return transcript
+        return transcript.model_copy(update={"segments": tuple(
+            TranscriptSegment(id=segment.id, start_ms=segment.start_ms,
+                              end_ms=segment.end_ms, text=segment.text)
+            for segment in processed.segments
+        )})
 
     def get_video_analysis(self, project_id: str, video_id: str) -> VideoAnalysis:
         self._require_video(project_id, video_id)
@@ -246,6 +268,38 @@ class ApplicationService:
         if analysis.video_id != video.id:
             raise AppError(ErrorCode.INVALID_REFERENCE, "영상 분석 결과의 ID가 올바르지 않습니다.")
         return analysis
+
+    def get_video_topic_keywords(
+        self, project_id: str, analysis: VideoAnalysis,
+    ) -> tuple[KeywordSuggestion, ...]:
+        if not analysis.topics:
+            return ()
+        try:
+            transcript = self.get_transcript(project_id, analysis.video_id)
+        except AppError as exc:
+            if exc.code != ErrorCode.NOT_FOUND:
+                raise
+            return ()
+        if transcript.id != analysis.transcript_id:
+            return ()
+
+        processed = self._saved_processed_transcript(project_id, transcript)
+        display_segments = processed.segments if processed is not None else transcript.segments
+        evidence = [segment.text.split() for segment in display_segments]
+        topic_ids_by_keyword: dict[str, dict[str, None]] = {}
+        for topic in analysis.topics:
+            candidates = (*topic.title.split(), *topic.subtitle_keywords)
+            for candidate in candidates:
+                tokens = tuple(map(normalize_keyword_word, candidate.split()))
+                if not tokens or any(len(word) < 2 or word in KEYWORD_STOPWORDS for word in tokens):
+                    continue
+                if any(matching_keyword_tokens(words, start, tokens)
+                       for words in evidence for start in range(len(words))):
+                    topic_ids_by_keyword.setdefault(" ".join(tokens), {})[topic.id] = None
+        return tuple(
+            KeywordSuggestion(keyword=word, topic_ids=tuple(topic_ids))
+            for word, topic_ids in topic_ids_by_keyword.items()
+        )
 
     def get_project_analysis(self, project_id: str) -> ProjectAnalysis:
         return self.store.project_analysis(project_id)
@@ -408,8 +462,11 @@ class ApplicationService:
         ranges: tuple[tuple[int, int], ...], subtitle_style: SubtitleStyle,
         subtitles: tuple[PlanSubtitle, ...] | None,
         *,
+        topic_id: str | None = None,
         shorts_template: ShortsTemplate | None = None,
         title_lines: tuple[str, ...] = (),
+        template_color: HexColor | None = None,
+        title_line_runs: tuple[TitleRunLine, ...] | None = None,
         subtitle_font: SubtitleFont = SubtitleFont.BLACK_HAN_SANS,
         subtitle_size: int = 28,
         subtitle_bold: bool = False,
@@ -421,19 +478,24 @@ class ApplicationService:
         clips = tuple(PlanClip(id=new_id(), video_id=video.id, start_ms=start, end_ms=end)
                       for start, end in ranges)
         self.plans.validate_clips(clips, (video,), self.get_project(video.project_id))
-        try:
-            analysis = self.get_project_analysis(search.project_id)
-        except AppError as exc:
-            if exc.code != ErrorCode.NOT_FOUND:
-                raise
-            highlight_words = ()
-        else:
-            highlight_words = tuple(item.keyword for item in analysis.suggested_keywords[:30])
+        highlight_words = ()
+        if topic_id is not None:
+            try:
+                analysis = self.get_video_analysis(video.project_id, video.id)
+            except AppError as exc:
+                if exc.code != ErrorCode.NOT_FOUND:
+                    raise
+            else:
+                highlight_words = tuple(
+                    item.keyword for item in self.get_video_topic_keywords(video.project_id, analysis)
+                    if topic_id in item.topic_ids
+                )
         try:
             plan = ApprovedEditPlan(
                 id=new_id(), project_id=search.project_id, recommendation_id=recommendation_id,
                 version=1, clips=clips, subtitle_style=subtitle_style,
                 subtitles=subtitles, shorts_template=shorts_template, title_lines=title_lines,
+                template_color=template_color, title_line_runs=title_line_runs,
                 subtitle_font=subtitle_font, subtitle_size=subtitle_size,
                 subtitle_bold=subtitle_bold, subtitle_box=subtitle_box,
                 highlight_words=highlight_words,
@@ -441,7 +503,7 @@ class ApplicationService:
             )
         except ValueError as exc:
             raise AppError(ErrorCode.INVALID_PLAN, "구간 또는 자막 시간이 올바르지 않습니다.") from exc
-        transcript = self.get_transcript(video.project_id, video.id) if subtitles is None else None
+        transcript = self.get_transcript_by_video_id(video.id) if subtitles is None else None
         self.store.save_plan(plan)
 
         def generate() -> str:

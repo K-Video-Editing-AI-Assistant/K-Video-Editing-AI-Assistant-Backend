@@ -124,6 +124,7 @@ def test_real_demo_video():
         assert 0 <= segment.start_ms < segment.end_ms <= duration_ms
 
 def test_segment_progress_is_logged(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("WHISPER_BATCH_SIZE", "1")
     import logging
     from types import SimpleNamespace
 

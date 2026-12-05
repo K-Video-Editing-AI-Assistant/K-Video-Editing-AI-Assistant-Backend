@@ -52,7 +52,7 @@ class RecommendationResponse(BaseModel):
     summary="추천 구간 생성 요청",
     description="분석 완료 후 자연어 요청과 전체 목표 길이(정수 초)를 전달합니다. "
                 "생성이 완료되면 HTTP 200으로 추천 결과를 바로 반환하며 작업 상태 조회는 필요하지 않습니다. "
-                "추천 구간 합산 길이는 목표의 최대 110%이며, 관련 내용이 부족하면 짧거나 비어 있을 수 있습니다. "
+                "추천 구간 합산 길이는 목표를 넘지 않습니다. 관련 내용이 부족하면 짧거나 비어 있을 수 있습니다. "
                 "실제 영상 파일은 생성하지 않습니다.",
 )
 def create_recommendation(videoId: str, body: RecommendationInput, request: Request):

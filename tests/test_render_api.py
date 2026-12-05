@@ -8,7 +8,7 @@ from api.main import create_app
 from application.config import Settings
 from core.models import (
     Project, VideoAsset, SearchRequest, RecommendationResult, RenderResult,
-    Transcript, new_id,
+    Transcript, TranscriptSegment, TopicSection, VideoAnalysis, new_id,
 )
 
 
@@ -93,6 +93,36 @@ def test_shorts_options_reach_renderer(render_client, template):
     plan, _ = captured[0]
     assert plan.shorts_template == template
     assert plan.title_lines == tuple(titles)
+
+
+def test_custom_colors_reach_renderer(render_client):
+    client, service, video, body, captured = render_client
+    complete(client, service, video, {
+        **body,
+        "shortsTemplate": "black",
+        "templateColor": "#12Ab34",
+        "titleLines": ["영상 제목"],
+        "titleLineRuns": [[{"text": "영상", "color": "#00ff00"}, {"text": " 제목"}]],
+    })
+    plan, _ = captured[0]
+    assert plan.template_color == "#12Ab34"
+    assert [(run.text, run.color) for run in plan.title_line_runs[0]] == [
+        ("영상", "#00ff00"), (" 제목", None),
+    ]
+
+
+@pytest.mark.parametrize("update", [
+    {"templateColor": "#123"},
+    {"titleLineRuns": [[{"text": "영상 제목", "color": "red"}]]},
+    {"titleLineRuns": [[{"text": "다른 제목", "color": "#ff0000"}]]},
+])
+def test_invalid_custom_colors_return_422(render_client, update):
+    client, _, video, body, captured = render_client
+    response = client.post(f"/api/videos/{video.id}/renders", json={
+        **body, "shortsTemplate": "black", "titleLines": ["영상 제목"], **update,
+    })
+    assert response.status_code == 422
+    assert not captured
 
 
 @pytest.mark.parametrize("size", [16, 48])
@@ -184,3 +214,34 @@ def test_failed_generation_and_missing_file(render_client):
     status = client.get(f"/api/jobs/{job_id}")
     assert status.json()["data"]["state"] == "failed"
     assert "private details" not in status.text
+
+
+@pytest.mark.parametrize("topic_id", ["selected", None, "unknown"])
+def test_final_render_uses_only_selected_topic_keywords(render_client, topic_id):
+    client, service, video, body, captured = render_client
+    selected = tuple(f"키워드{index}" for index in range(35))
+    segment = TranscriptSegment(
+        id=new_id(), start_ms=0, end_ms=1000, text=" ".join((*selected, "별도키워드")),
+    )
+    transcript = Transcript(
+        id=new_id(), video_id=video.id, transcriber_version="test", segments=(segment,),
+    )
+    analysis = VideoAnalysis(
+        id=new_id(), video_id=video.id, transcript_id=transcript.id,
+        processed_transcript_id=new_id(), analyzer_version="test",
+        topics=tuple(
+            TopicSection(
+                id=topic, title=title, start_ms=0, end_ms=1000,
+                source_segment_ids=(segment.id,), subtitle_keywords=keywords,
+            )
+            for topic, title, keywords in (
+                ("selected", "선택 주제의 중요 내용 설명", (*selected, "자막에없는키워드")),
+                ("other", "다른 주제의 중요 내용 설명", ("별도키워드",)),
+            )
+        ),
+    )
+    service.store.save_video_data(video.project_id, video.id, "transcript", transcript)
+    service.store.save_video_data(video.project_id, video.id, "analysis", analysis)
+
+    complete(client, service, video, {**body, "topicId": topic_id})
+    assert captured[0][0].highlight_words == (selected if topic_id == "selected" else ())
