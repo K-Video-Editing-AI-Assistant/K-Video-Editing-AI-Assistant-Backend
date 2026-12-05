@@ -1,3 +1,4 @@
+from core.models import MAX_VIDEO_TOPICS
 """Video intake and saved transcript and analysis retrieval."""
 
 from fastapi import APIRouter, File, Request, UploadFile
@@ -87,7 +88,7 @@ def get_video_analysis(videoId: str, request: Request):
         ],
         topics=[
             AnalysisTopicResponse(topicId=topic.id, title=topic.title, query=topic.title)
-            for topic in analysis.topics
+            for topic in analysis.topics[:MAX_VIDEO_TOPICS]
         ],
     ))
 

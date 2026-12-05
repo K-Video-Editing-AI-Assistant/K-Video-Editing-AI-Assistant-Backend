@@ -1,18 +1,13 @@
 """Validate source boundaries and apply a best-effort total duration budget."""
 
 from core.errors import AppError, ErrorCode
-from core.models import RecommendationResult, SearchRequest, Transcript
+from core.models import RecommendationClip, RecommendationResult, SearchRequest, Transcript
 
 
 def validate_and_limit_recommendation(
     request: SearchRequest, result: RecommendationResult, transcripts: tuple[Transcript, ...],
 ) -> RecommendationResult:
-    """Keep complete clips in proposed order, within 110% of the target.
-
-    Short or empty results are valid. All clips are validated before filtering.
-    Selection improves distance to the target without padding or cutting speech;
-    this is a best-effort policy rather than an optimal subset search.
-    """
+    """Validate all clips before fitting the result within the requested duration."""
     sources = {t.video_id: t for t in transcripts}
     occupied: dict[str, list[tuple[int, int]]] = {}
     for clip in result.clips:
@@ -38,16 +33,36 @@ def validate_and_limit_recommendation(
     target = request.target_duration_ms
     if target is None:
         return result
-    limit = target * 110 // 100
     kept = []
-    total = 0
+    remaining = target
     for clip in result.clips:
+        if remaining == 0:
+            break
         duration = clip.end_ms - clip.start_ms
-        if total + duration <= limit and abs(target - total - duration) < abs(target - total):
-            kept.append(clip)
-            total += duration
-    if len(kept) == len(result.clips):
+        if duration > remaining:
+            ids = set(clip.source_segment_ids)
+            prefix = []
+            for segment in sources[clip.video_id].segments:
+                if segment.id not in ids:
+                    continue
+                if segment.end_ms > clip.start_ms + remaining:
+                    break
+                prefix.append(segment)
+            if not prefix:
+                continue
+            end_ms = max(segment.end_ms for segment in prefix)
+            clip = clip.model_copy(update={
+                "end_ms": end_ms, "source_segment_ids": tuple(segment.id for segment in prefix),
+            })
+            duration = end_ms - clip.start_ms
+        kept.append(clip)
+        remaining -= duration
+    if tuple(kept) == result.clips:
         return result
+    return _with_clips(result, kept)
+
+
+def _with_clips(result: RecommendationResult, kept: list[RecommendationClip]) -> RecommendationResult:
     kept_ids = {clip.id for clip in kept}
     topics = []
     for topic in result.topics:

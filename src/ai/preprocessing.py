@@ -31,9 +31,9 @@ logger = logging.getLogger(__name__)
 class AITranscriptPreprocessor(TranscriptPreprocessor):
     """기존 Core 인터페이스를 바꾸지 않고 AI 제공자를 선택합니다."""
 
-    VERSION = "rule-based-preprocessor-v1"
-    GEMINI_VERSION = "gemini-preprocessor-v2"
-    FALLBACK_VERSION = "rule-based-preprocessor-v1:gemini-fallback"
+    VERSION = "rule-based-preprocessor-v2"
+    GEMINI_VERSION = "gemini-preprocessor-v3"
+    FALLBACK_VERSION = "rule-based-preprocessor-v2:gemini-fallback"
     _END_MARKS = (".", "!", "?", "。", "！", "？", "…")
 
     def __init__(
@@ -91,6 +91,8 @@ class AITranscriptPreprocessor(TranscriptPreprocessor):
         if current.start_ms < previous.end_ms:
             return False  # 겹치는 발언(다른 화자일 수 있음)은 합치지 않습니다.
         if current.start_ms - previous.end_ms > self.max_gap_ms:
+            return False
+        if current.end_ms - previous.start_ms > 3000:
             return False
         if len(previous.text) + 1 + len(text) > self.max_chars:
             return False

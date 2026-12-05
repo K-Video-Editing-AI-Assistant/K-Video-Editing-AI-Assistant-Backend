@@ -284,17 +284,11 @@ class ApplicationService:
             return ()
 
         processed = self._saved_processed_transcript(project_id, transcript)
-        segments = {segment.id: segment.text for segment in transcript.segments}
-        if processed is not None:
-            segments = {
-                source_id: segment.text
-                for segment in processed.segments
-                for source_id in segment.source_segment_ids
-            }
+        display_segments = processed.segments if processed is not None else transcript.segments
+        evidence = [segment.text.split() for segment in display_segments]
         topic_ids_by_keyword: dict[str, dict[str, None]] = {}
         for topic in analysis.topics:
-            candidates = (*topic.subtitle_keywords, *topic.title.split())
-            evidence = [segments.get(segment_id, "").split() for segment_id in topic.source_segment_ids]
+            candidates = (*topic.title.split(), *topic.subtitle_keywords)
             for candidate in candidates:
                 tokens = tuple(map(normalize_keyword_word, candidate.split()))
                 if not tokens or any(len(word) < 2 or word in KEYWORD_STOPWORDS for word in tokens):
