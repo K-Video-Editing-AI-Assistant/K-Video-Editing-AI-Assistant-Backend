@@ -192,6 +192,24 @@ class TopicSection(TimeRange):
 
 
 MAX_VIDEO_TOPICS = 5
+TOPIC_TITLE_MIN_LENGTH = 12
+TOPIC_TITLE_MAX_LENGTH = 20
+
+
+def format_topic_title(title: str) -> str:
+    normalized = " ".join(title.split())
+    if len(normalized) < TOPIC_TITLE_MIN_LENGTH:
+        for suffix in (" 핵심 정리", " 관련 주요 내용 요약"):
+            expanded = (normalized + suffix).strip()
+            if TOPIC_TITLE_MIN_LENGTH <= len(expanded) <= TOPIC_TITLE_MAX_LENGTH:
+                return expanded
+        return "영상의 핵심 내용 정리"
+
+    prefix = normalized[:TOPIC_TITLE_MAX_LENGTH]
+    if len(normalized) <= TOPIC_TITLE_MAX_LENGTH or normalized[TOPIC_TITLE_MAX_LENGTH].isspace():
+        return prefix
+    boundary = prefix.rfind(" ")
+    return prefix[:boundary] if boundary >= TOPIC_TITLE_MIN_LENGTH else prefix.rstrip()
 
 
 class VideoAnalysis(ContractModel):

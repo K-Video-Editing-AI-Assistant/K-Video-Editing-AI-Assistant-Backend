@@ -1,8 +1,8 @@
-from core.models import MAX_VIDEO_TOPICS
+from core.models import MAX_VIDEO_TOPICS, TOPIC_TITLE_MIN_LENGTH, TOPIC_TITLE_MAX_LENGTH, format_topic_title
 """Video intake and saved transcript and analysis retrieval."""
 
 from fastapi import APIRouter, File, Request, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from api.responses import ApiResponse
@@ -29,7 +29,7 @@ class TranscriptResponse(BaseModel):
 
 class AnalysisTopicResponse(BaseModel):
     topicId: str
-    title: str
+    title: str = Field(min_length=TOPIC_TITLE_MIN_LENGTH, max_length=TOPIC_TITLE_MAX_LENGTH)
     query: str
 
 
@@ -87,7 +87,9 @@ def get_video_analysis(videoId: str, request: Request):
             for item in keywords
         ],
         topics=[
-            AnalysisTopicResponse(topicId=topic.id, title=topic.title, query=topic.title)
+            AnalysisTopicResponse(
+                topicId=topic.id, title=format_topic_title(topic.title), query=topic.title,
+            )
             for topic in analysis.topics[:MAX_VIDEO_TOPICS]
         ],
     ))
