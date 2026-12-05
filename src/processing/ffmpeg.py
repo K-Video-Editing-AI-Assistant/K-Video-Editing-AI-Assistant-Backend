@@ -42,6 +42,7 @@ class Layout:
     scale: float
     margin_v: int
     pop_chars: int
+    align: int = 2
 
 
 @dataclass(frozen=True)
@@ -50,27 +51,32 @@ class SubtitleLook:
     size: int = 28
     bold: bool = False
     box: bool = False
+    highlight: tuple[str, ...] = ()
 
     @classmethod
     def of(cls, plan: ApprovedEditPlan) -> "SubtitleLook":
-        return cls(plan.subtitle_font, plan.subtitle_size, plan.subtitle_bold, plan.subtitle_box)
+        return cls(plan.subtitle_font, plan.subtitle_size, plan.subtitle_bold, plan.subtitle_box, plan.highlight_words)
 
 
 LANDSCAPE = Layout(640, 360, 1.0, 18, 16)
-SHORTS = Layout(720, 1280, 2.2, 1280 - (1280 + 720 * 9 // 16) // 2 + 22, 11)
+SHORTS = Layout(720, 1280, 1.65, (1280 + 720 * 9 // 16) // 2 + 30, 13, align=8)
 
 _TEMPLATES = {
-    ShortsTemplate.BLACK: dict(bg="0x000000", title=("0xFFFFFF", "0xFFE500")),
-    ShortsTemplate.WHITE: dict(bg="0xFFFFFF", title=("0x000000", "0xE61E1E")),
-    ShortsTemplate.NAVY: dict(bg="0x14213D", title=("0xFFFFFF", "0xFFE500")),
+    ShortsTemplate.BLACK: dict(bg="0x000000", title=("0xFFFFFF", "0xFFE500"), box="&H80FFFFFF"),
+    ShortsTemplate.WHITE: dict(bg="0xFFFFFF", title=("0x000000", "0xE61E1E"), box="&H50000000"),
+    ShortsTemplate.NAVY: dict(bg="0x14213D", title=("0xFFFFFF", "0xFFE500"), box="&H80FFFFFF"),
 }
-_TITLE_SIZE = 58
-_TITLE_Y = (270, 340)
+_TITLE_SIZE = 72
+_TITLE_Y = (245, 330)
 
-_POP_COLOR = "&H0000E5FF&"
-_POP_SCALE = 125
+_POP_COLOR = "&H002E4DFF&"
+_POP_SCALE = 140
+_LOUD_LINE_SCALE = 115
+_QUIET_COLOR = "&H00E0C4A8&"
+_QUIET_SCALE = 65
 _POP_MAX = 2
-_LOUD_DB = 6.0
+_LOUD_DB = 5.0
+_LOUD_LINE_DB = 5.0
 _QUIET_DB = -8.0
 _EMPHASIS_PREFIX = (
     "대박", "진짜", "완전", "최고", "정말", "엄청", "미쳤", "역대급", "레전드",
@@ -139,12 +145,17 @@ def pop_lines(events: list[SubtitleEvent], max_chars: int) -> list[list[Subtitle
     return lines
 
 
-def is_emphasis(word: str) -> bool:
+def topic_tokens(highlight: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(token for phrase in highlight for token in phrase.split() if len(token) >= 2)
+
+
+def is_emphasis(word: str, topics: tuple[str, ...] = ()) -> bool:
     core = word.strip(_PUNCT)
     return (
         word.endswith("!")
         or core in _EMPHASIS_EXACT
         or core.startswith(_EMPHASIS_PREFIX)
+        or (bool(topics) and core.lower().startswith(tuple(t.lower() for t in topics)))
     )
 
 
@@ -157,27 +168,34 @@ def word_levels(words: list[SubtitleEvent], audio: np.ndarray, rate: int = 16000
     return levels
 
 
-def pick_emphasis(line: list[SubtitleEvent], loud: list[float]) -> set[int]:
-    ranked = sorted(range(len(line)), key=lambda i: (not is_emphasis(line[i][2]), -loud[i]))
-    chosen = {i for i in ranked if is_emphasis(line[i][2]) or loud[i] >= _LOUD_DB}
+def pick_emphasis(line: list[SubtitleEvent], loud: list[float], topics: tuple[str, ...] = ()) -> set[int]:
+    ranked = sorted(range(len(line)), key=lambda i: (not is_emphasis(line[i][2], topics), -loud[i]))
+    chosen = {i for i in ranked if is_emphasis(line[i][2], topics) or loud[i] >= _LOUD_DB}
     return set(sorted(chosen, key=ranked.index)[:_POP_MAX])
 
 
-def pop_text(words: list[str], emphasized: set[int], quiet: bool = False) -> str:
+def pop_text(
+    words: list[str], emphasized: set[int], quiet: bool = False, loud_line: bool = False,
+) -> str:
     if quiet:
-        return "{\\fad(200,0)\\alpha&H70&\\fscx80\\fscy80}" + " ".join(_ass_text(w) for w in words)
+        return (f"{{\\fad(200,120)\\alpha&H60&\\c{_QUIET_COLOR}\\fscx{_QUIET_SCALE}\\fscy{_QUIET_SCALE}}}"
+                + " ".join(_ass_text(w) for w in words))
+    base = _LOUD_LINE_SCALE if loud_line else 100
     parts = []
     for i, word in enumerate(words):
-        size = _POP_SCALE if i in emphasized else 100
-        color = _POP_COLOR if i in emphasized else "&H00FFFFFF&"
-        pop = (f"{{\\c{color}\\fscx{size * 7 // 10}\\fscy{size * 7 // 10}"
-               f"\\t(0,120,\\fscx{size * 108 // 100}\\fscy{size * 108 // 100})"
-               f"\\t(120,200,\\fscx{size}\\fscy{size})}}")
-        parts.append(pop + _ass_text(word))
-    return " ".join(parts)
+        if i in emphasized:
+            size, color = _POP_SCALE, _POP_COLOR
+        else:
+            size, color = base, "&H00FFFFFF&"
+        start = size * 92 // 100
+        parts.append(f"{{\\c{color}\\fscx{start}\\fscy{start}\\t(0,180,\\fscx{size}\\fscy{size})}}"
+                     + _ass_text(word))
+    return "{\\fad(150,100)}" + " ".join(parts)
 
 
-def _pop_dialogues(events: list[SubtitleEvent], max_chars: int, audio: np.ndarray | None) -> list[str]:
+def _pop_dialogues(
+    events: list[SubtitleEvent], max_chars: int, audio: np.ndarray | None, topics: tuple[str, ...] = (),
+) -> list[str]:
     lines = pop_lines(events, max_chars)
     words = [w for line in lines for w in line]
     levels = word_levels(words, audio) if audio is not None and audio.size and words else []
@@ -187,22 +205,25 @@ def _pop_dialogues(events: list[SubtitleEvent], max_chars: int, audio: np.ndarra
     for line in lines:
         loud = [levels[index + i] - median if median is not None else 0.0 for i in range(len(line))]
         index += len(line)
-        quiet = median is not None and sum(loud) / len(loud) <= _QUIET_DB
-        text = pop_text([w[2] for w in line], set() if quiet else pick_emphasis(line, loud), quiet)
+        average = sum(loud) / len(loud)
+        quiet = median is not None and average <= _QUIET_DB
+        loud_line = median is not None and average >= _LOUD_LINE_DB
+        emphasized = set() if quiet else pick_emphasis(line, loud, topics)
+        text = pop_text([w[2] for w in line], emphasized, quiet, loud_line)
         result.append(f"Dialogue: 0,{_ass_time(line[0][0])},{_ass_time(line[-1][1])},Default,,0,0,0,,{text}")
     return result
 
 
 def build_ass(
     events: list[SubtitleEvent], look: SubtitleLook = SubtitleLook(), layout: Layout = LANDSCAPE,
-    audio: np.ndarray | None = None,
+    audio: np.ndarray | None = None, box_color: str = "&H50000000",
 ) -> str:
     _, family, fit = _FONTS[look.font]
     ratio = look.size / 28 * layout.scale
     outline = f"{3 * ratio:g}"
     shadow = f"{(6 if look.box else 1.5) * ratio:g}"
     border = 4 if look.box else 1
-    back = "&H50000000" if look.box else "&H64000000"
+    back = box_color if look.box else "&H64000000"
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -215,13 +236,13 @@ def build_ass(
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
         f"Style: Default,{family},{round(look.size * fit * layout.scale)},&H00FFFFFF,&H00151515,"
-        f"{back},{-1 if look.bold else 0},{border},{outline},{shadow},2,20,20,{layout.margin_v}",
+        f"{back},{-1 if look.bold else 0},{border},{outline},{shadow},{layout.align},20,20,{layout.margin_v}",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     max_chars = max(4, layout.pop_chars * 28 // look.size)
-    return "\n".join(lines + _pop_dialogues(events, max_chars, audio)) + "\n"
+    return "\n".join(lines + _pop_dialogues(events, max_chars, audio, topic_tokens(look.highlight))) + "\n"
 
 
 def _ass_time(ms: int) -> str:
@@ -261,7 +282,7 @@ def _clip_audio(video: VideoAsset, clip: PlanClip) -> np.ndarray | None:
 
 
 class FFmpegVideoEditor(VideoEditor):
-    VERSION = "ffmpeg-editor-pop-v2"
+    VERSION = "ffmpeg-editor-pop-v3"
 
     def render(
         self, videos: tuple[VideoAsset, ...], transcripts: tuple[Transcript, ...],
@@ -281,6 +302,7 @@ class FFmpegVideoEditor(VideoEditor):
         layout = SHORTS if template is not None else LANDSCAPE
         background = _TEMPLATES[template]["bg"] if template is not None else "0x000000"
         look = SubtitleLook.of(plan)
+        box_color = _TEMPLATES[template]["box"] if template is not None else "&H50000000"
         output_path = Path(output_path).resolve()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="ai-video-assistant-render-") as tmp:
@@ -308,7 +330,7 @@ class FFmpegVideoEditor(VideoEditor):
                 if events:
                     audio = _clip_audio(video, clip) if video.has_audio else None
                     subtitle_name = f"sub_{index:04d}.ass"
-                    (folder / subtitle_name).write_text(build_ass(events, look, layout, audio), encoding="utf-8")
+                    (folder / subtitle_name).write_text(build_ass(events, look, layout, audio, box_color), encoding="utf-8")
                     video_filter += f",ass={subtitle_name}:fontsdir=fonts"
 
                 duration = (clip.end_ms - clip.start_ms) / 1000

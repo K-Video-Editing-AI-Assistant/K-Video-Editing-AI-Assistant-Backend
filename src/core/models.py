@@ -354,6 +354,7 @@ class EditPlan(ContractModel):
     subtitle_size: int = Field(default=28, ge=16, le=48, strict=True, description="자막 크기(가로 640 화면 기준 px)")
     subtitle_bold: bool = Field(default=False, description="자막 굵게")
     subtitle_box: bool = Field(default=False, description="자막 배경 박스")
+    highlight_words: tuple[str, ...] = Field(default=(), max_length=30, description="자막에서 강조할 주제 단어")
     edit_mode: EditMode = EditMode.PRESERVE_ORDER
     created_at: datetime = Field(default_factory=utc_now)
     approved_at: datetime | None = None

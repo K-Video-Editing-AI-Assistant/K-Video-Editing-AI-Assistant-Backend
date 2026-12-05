@@ -4,7 +4,7 @@ import pytest
 from core.models import ShortsTemplate, SubtitleFont, Transcript, TranscriptSegment
 from processing.ffmpeg import (
     _FONTS, FONTS_DIR, LANDSCAPE, SHORTS, FFmpegVideoEditor, SubtitleLook, build_ass, is_emphasis,
-    pick_emphasis, pop_lines, pop_text, split_words,
+    pick_emphasis, pop_lines, pop_text, split_words, topic_tokens,
 )
 from test_ffmpeg_shorts import _demo_video, _size, make_plan, needs_ffmpeg
 
@@ -34,16 +34,29 @@ def test_is_emphasis(word, expected):
 def test_pick_emphasis_uses_rules_then_loudness():
     line = [(0, 1, "그냥"), (1, 2, "대박"), (2, 3, "크게"), (3, 4, "작게")]
     assert pick_emphasis(line, [0, 0, 9, 0]) == {1, 2}
-    assert pick_emphasis(line, [0, 0, 3, 0]) == {1}
+    assert pick_emphasis(line, [0, 0, 4, 0]) == {1}
     many = [(0, 1, "대박"), (1, 2, "진짜"), (2, 3, "최고")]
     assert len(pick_emphasis(many, [0, 0, 0])) == 2
 
 
+@pytest.mark.parametrize("word, expected", [
+    ("광합성은", True), ("광합성", True), ("탄소를", True), ("AI가", True), ("광고", False), ("오늘은", False),
+])
+def test_is_emphasis_topic_words(word, expected):
+    topics = topic_tokens(("광합성", "탄소 흡수", "ai"))
+    assert is_emphasis(word, topics) is expected
+
+
+def test_topic_tokens_skip_short_words():
+    assert topic_tokens(("기후 변화", "물", "  ")) == ("기후", "변화")
+
+
 def test_pop_text_marks_emphasis():
     text = pop_text(["대박", "소식"], {0})
-    first, second = text.split(" ")
-    assert first.startswith("{\\c&H0000E5FF&") and "\\fscx125" in first and first.endswith("대박")
-    assert second.startswith("{\\c&H00FFFFFF&") and "\\t(0,120," in second and second.endswith("소식")
+    assert text.startswith("{\\fad(150,100)}")
+    first, second = text.removeprefix("{\\fad(150,100)}").split(" ")
+    assert first.startswith("{\\c&H002E4DFF&\\fscx128") and "\\t(0,180,\\fscx140" in first and first.endswith("대박")
+    assert second.startswith("{\\c&H00FFFFFF&\\fscx92") and "\\t(0,180,\\fscx100" in second and second.endswith("소식")
 
 
 def test_build_ass_pop_uses_font_and_loud_words():
@@ -53,13 +66,22 @@ def test_build_ass_pop_uses_font_and_loud_words():
     assert "Style: Default,Black Han Sans,28," in ass
     dialogue = next(line for line in ass.splitlines() if line.startswith("Dialogue:"))
     words = dialogue.split(",,", 1)[1].split(" ")
-    assert ["&H0000E5FF" in w for w in words] == [False, True, False]
+    assert ["&H002E4DFF" in w and "\\fscx140" in w for w in words] == [False, True, False]
 
 
 def test_pop_text_quiet():
     assert "\\fax" not in pop_text(["뭐?"], set())
     quiet = pop_text(["쉿", "조용히"], {0}, quiet=True)
-    assert quiet.startswith("{\\fad(200,0)\\alpha&H70&\\fscx80\\fscy80}") and "&H0000E5FF" not in quiet
+    assert quiet.startswith("{\\fad(200,120)\\alpha&H60&\\c&H00E0C4A8&\\fscx65\\fscy65}")
+    assert "&H0000E5FF" not in quiet
+
+
+def test_pop_text_loud_line_and_word():
+    text = pop_text(["진짜", "크게", "말함"], {0, 1}, loud_line=True)
+    keyword, loud, normal = text.removeprefix("{\\fad(150,100)}").split(" ")
+    assert "&H002E4DFF&" in keyword and "\\fscx140" in keyword
+    assert "&H002E4DFF&" in loud and "\\fscx140" in loud
+    assert "&H00FFFFFF&" in normal and "\\fscx115" in normal
 
 
 def test_build_ass_pop_quiet_line():
@@ -67,12 +89,12 @@ def test_build_ass_pop_quiet_line():
     audio[16000 * 2:] = 500
     ass = build_ass([(0, 2000, "보통 목소리"), (2000, 4000, "작은 목소리")], layout=LANDSCAPE, audio=audio)
     normal, quiet = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
-    assert "\\alpha&H70&" not in normal and "\\alpha&H70&" in quiet
+    assert "\\alpha&H60&" not in normal and "\\alpha&H60&" in quiet
 
 
 def test_build_ass_pop_scales_for_shorts():
     ass = build_ass([(0, 1000, "안녕")], layout=SHORTS)
-    assert "Style: Default,Black Han Sans,62," in ass
+    assert "Style: Default,Black Han Sans,46," in ass
 
 
 @needs_ffmpeg
@@ -88,7 +110,7 @@ def test_render_pop(tmp_path, template):
     result = FFmpegVideoEditor().render((_demo_video(),), (transcript,), plan, output)
 
     assert _size(output) == ((720, 1280) if template else (640, 360))
-    assert result.renderer_version == "ffmpeg-editor-pop-v2"
+    assert result.renderer_version == "ffmpeg-editor-pop-v3"
 
 
 @pytest.mark.parametrize("font", list(SubtitleFont))
@@ -97,3 +119,15 @@ def test_every_font_has_file_and_license(font):
     assert (FONTS_DIR / filename).exists()
     assert any(FONTS_DIR.glob(f"OFL-{filename.split('-')[0]}.txt"))
     assert f"Style: Default,{family}," in build_ass([(0, 1000, "안녕")], SubtitleLook(font))
+
+def test_build_ass_highlights_topic_words():
+    look = SubtitleLook(highlight=("광합성",))
+    ass = build_ass([(0, 2000, "식물은 광합성을 합니다")], look)
+    dialogue = next(line for line in ass.splitlines() if line.startswith("Dialogue:"))
+    words = dialogue.split(",,", 1)[1].removeprefix("{\\fad(150,100)}").split(" ")
+    assert ["&H002E4DFF" in w for w in words] == [False, True, False]
+
+
+def test_plan_passes_highlight_words():
+    plan = make_plan(None, (), ((0, 1000),)).model_copy(update={"highlight_words": ("광합성", "탄소")})
+    assert SubtitleLook.of(plan).highlight == ("광합성", "탄소")
