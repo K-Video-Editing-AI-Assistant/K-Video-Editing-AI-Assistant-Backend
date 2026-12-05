@@ -36,6 +36,13 @@ _FONTS = {
 }
 
 
+_REGULAR_FONTS = {
+    SubtitleFont.SUNFLOWER: "Sunflower-Medium.ttf",
+    SubtitleFont.NANUM_GOTHIC: "NanumGothic-Regular.ttf",
+    SubtitleFont.NANUM_MYEONGJO: "NanumMyeongjo-Regular.ttf",
+}
+
+
 @dataclass(frozen=True)
 class Layout:
     width: int
@@ -53,6 +60,11 @@ class SubtitleLook:
     bold: bool = False
     box: bool = False
     highlight: tuple[str, ...] = ()
+
+    @property
+    def font_file(self) -> str:
+        default_file = _FONTS[self.font][0]
+        return default_file if self.bold else _REGULAR_FONTS.get(self.font, default_file)
 
     @classmethod
     def of(cls, plan: ApprovedEditPlan) -> "SubtitleLook":
@@ -217,7 +229,7 @@ def build_ass(
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
         f"Style: Default,{family},{round(look.size * fit * layout.scale)},&H00FFFFFF,&H00151515,"
-        f"{back},{-1 if look.bold else 0},{border},{outline},{shadow},{layout.align},20,20,{layout.margin_v}",
+        f"{back},{-1 if look.bold and look.font in _REGULAR_FONTS else 0},{border},{outline},{shadow},{layout.align},20,20,{layout.margin_v}",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -326,7 +338,7 @@ class FFmpegVideoEditor(VideoEditor):
         with tempfile.TemporaryDirectory(prefix="ai-video-assistant-render-") as tmp:
             folder = Path(tmp)
             (folder / "fonts").mkdir()
-            shutil.copyfile(FONTS_DIR / _FONTS[look.font][0], folder / "fonts" / _FONTS[look.font][0])
+            shutil.copyfile(FONTS_DIR / look.font_file, folder / "fonts" / look.font_file)
             titles: list[str] = []
             if template is not None and plan.title_lines:
                 shutil.copyfile(TITLE_FONT, folder / "title.ttf")
