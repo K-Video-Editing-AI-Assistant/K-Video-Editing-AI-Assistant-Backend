@@ -21,7 +21,7 @@ from core.interfaces import (
 from core.models import (
     ApprovedEditPlan, EditPlan, JobKind, JobStatus, PlanClip, PlanSubtitle, ProcessedTranscript,
     Project, ProjectAnalysis, RecommendationResult, RenderResult, SearchRequest,
-    SubtitleStyle, Transcript, VideoAnalysis, VideoAsset, new_id, utc_now,
+    ShortsTemplate, SubtitleFont, SubtitleStyle, Transcript, VideoAnalysis, VideoAsset, new_id, utc_now,
 )
 from processing.files import save_upload, validate_upload, write_srt
 
@@ -234,6 +234,19 @@ class ApplicationService:
         self._require_video(project_id, video_id)
         return self.store.video_data(project_id, video_id, "analysis")
 
+    def get_analysis_by_video_id(self, video_id: str) -> VideoAnalysis:
+        """영상 ID로 저장된 분석을 조회합니다."""
+        video = self.get_video_by_id(video_id)
+        try:
+            analysis = self.get_video_analysis(video.project_id, video.id)
+        except AppError as exc:
+            if exc.code == ErrorCode.NOT_FOUND:
+                raise AppError(ErrorCode.NOT_READY, "영상 분석이 아직 완료되지 않았습니다.") from exc
+            raise
+        if analysis.video_id != video.id:
+            raise AppError(ErrorCode.INVALID_REFERENCE, "영상 분석 결과의 ID가 올바르지 않습니다.")
+        return analysis
+
     def get_project_analysis(self, project_id: str) -> ProjectAnalysis:
         return self.store.project_analysis(project_id)
 
@@ -394,6 +407,13 @@ class ApplicationService:
         self, video_id: str, recommendation_id: str,
         ranges: tuple[tuple[int, int], ...], subtitle_style: SubtitleStyle,
         subtitles: tuple[PlanSubtitle, ...] | None,
+        *,
+        shorts_template: ShortsTemplate | None = None,
+        title_lines: tuple[str, ...] = (),
+        subtitle_font: SubtitleFont = SubtitleFont.BLACK_HAN_SANS,
+        subtitle_size: int = 28,
+        subtitle_bold: bool = False,
+        subtitle_box: bool = False,
     ) -> JobStatus:
         """Capture final frontend edits; each job renders its own immutable plan."""
         search, _ = self.get_video_recommendation(video_id, recommendation_id)
@@ -402,10 +422,22 @@ class ApplicationService:
                       for start, end in ranges)
         self.plans.validate_clips(clips, (video,), self.get_project(video.project_id))
         try:
+            analysis = self.get_project_analysis(search.project_id)
+        except AppError as exc:
+            if exc.code != ErrorCode.NOT_FOUND:
+                raise
+            highlight_words = ()
+        else:
+            highlight_words = tuple(item.keyword for item in analysis.suggested_keywords[:30])
+        try:
             plan = ApprovedEditPlan(
                 id=new_id(), project_id=search.project_id, recommendation_id=recommendation_id,
                 version=1, clips=clips, subtitle_style=subtitle_style,
-                subtitles=subtitles, approved_at=utc_now(),
+                subtitles=subtitles, shorts_template=shorts_template, title_lines=title_lines,
+                subtitle_font=subtitle_font, subtitle_size=subtitle_size,
+                subtitle_bold=subtitle_bold, subtitle_box=subtitle_box,
+                highlight_words=highlight_words,
+                approved_at=utc_now(),
             )
         except ValueError as exc:
             raise AppError(ErrorCode.INVALID_PLAN, "구간 또는 자막 시간이 올바르지 않습니다.") from exc

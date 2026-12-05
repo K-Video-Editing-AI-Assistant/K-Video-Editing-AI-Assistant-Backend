@@ -71,6 +71,10 @@ def test_final_edits_result_media_and_range(render_client):
     plan, transcripts = captured[0]
     assert [(c.start_ms, c.end_ms) for c in plan.clips] == [(4000, 6000), (1000, 2000)]
     assert plan.subtitles[0].end_ms == 2500 and transcripts == ()
+    assert plan.shorts_template is None and plan.title_lines == ()
+    assert (plan.subtitle_font, plan.subtitle_size, plan.subtitle_bold, plan.subtitle_box) == (
+        "black_han_sans", 28, False, False,
+    )
     file_response = client.get(data["fileUrl"])
     assert file_response.content == b"rendered-video-content"
     assert file_response.headers["content-type"] == "video/mp4"
@@ -78,6 +82,31 @@ def test_final_edits_result_media_and_range(render_client):
     assert client.get(data["fileUrl"] + "?download=true").headers["content-disposition"].startswith("attachment")
     partial = client.get(data["fileUrl"], headers={"Range": "bytes=0-3"})
     assert partial.status_code == 206 and partial.content == b"rend"
+
+
+@pytest.mark.parametrize("template", ["black", "white", "navy", None])
+def test_shorts_options_reach_renderer(render_client, template):
+    client, service, video, body, captured = render_client
+    titles = ["광합성의 원리", "1분 요약"] if template is not None else []
+    complete(client, service, video, {**body, "shortsTemplate": template, "titleLines": titles})
+
+    plan, _ = captured[0]
+    assert plan.shorts_template == template
+    assert plan.title_lines == tuple(titles)
+
+
+@pytest.mark.parametrize("size", [16, 48])
+def test_subtitle_options_reach_renderer(render_client, size):
+    client, service, video, body, captured = render_client
+    complete(client, service, video, {
+        **body, "subtitleFont": "gowun_dodum", "subtitleSize": size,
+        "subtitleBold": True, "subtitleBox": True,
+    })
+
+    plan, _ = captured[0]
+    assert (plan.subtitle_font, plan.subtitle_size, plan.subtitle_bold, plan.subtitle_box) == (
+        "gowun_dodum", size, True, True,
+    )
 
 
 @pytest.mark.parametrize("subtitles,has_transcript", [(None, True), ([], False)])
@@ -94,6 +123,17 @@ def test_original_or_disabled_subtitles(render_client, subtitles, has_transcript
     ({"clips": [{"startSeconds": 0, "endSeconds": 11}]}, 400),
     ({"subtitles": [{"startSeconds": 0, "endSeconds": 4, "text": "초과"}]}, 400),
     ({"recommendationId": "invalid"}, 400),
+    ({"shortsTemplate": "red"}, 422),
+    ({"subtitleFont": "unsupported"}, 422),
+    ({"subtitleSize": 15}, 422),
+    ({"subtitleSize": 49}, 422),
+    ({"subtitleSize": 28.5}, 422),
+    ({"subtitleBold": "true"}, 422),
+    ({"subtitleBox": 1}, 422),
+    ({"titleLines": ["첫째", "둘째", "셋째"]}, 422),
+    ({"titleLines": ["가" * 21]}, 422),
+    ({"titleLines": ["   "]}, 422),
+    ({"titleLines": ["첫째\n둘째"]}, 422),
 ])
 def test_invalid_final_edits_not_enqueued(render_client, update, status):
     client, service, video, body, _ = render_client

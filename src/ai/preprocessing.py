@@ -20,7 +20,9 @@ from core.models import (
 )
 
 from ai.config import AIFallbackPolicy, AIProvider, AISettings
-from ai.providers.gemini import GeminiProcessingError, GeminiTranscriptRefiner
+from ai.providers.base import AIProcessingError
+from ai.providers.factory import create_refiner
+from ai.providers.gemini import GeminiTranscriptRefiner
 
 
 logger = logging.getLogger(__name__)
@@ -66,13 +68,15 @@ class AITranscriptPreprocessor(TranscriptPreprocessor):
             "merge_adjacent": self.merge_adjacent,
         }
         prefix = self.VERSION
-        if self.settings.provider == AIProvider.GEMINI:
-            prefix = f"{self.GEMINI_VERSION}:{self.settings.gemini_model}"
+        if self.settings.uses_llm:
+            prefix = f"{self.settings.version_prefix(self.GEMINI_VERSION)}:{self.settings.model}"
             config.update(
                 thinking=self.settings.preprocessing_thinking_level,
                 batch_segments=self.settings.preprocessing_batch_segments,
                 batch_characters=self.settings.preprocessing_batch_characters,
             )
+        if self.settings.provider in (AIProvider.GROQ, AIProvider.NIM):
+            config["output_tokens"] = self.settings.output_tokens
         fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:16]
         return f"{prefix}:{fingerprint}"
 
@@ -137,40 +141,27 @@ class AITranscriptPreprocessor(TranscriptPreprocessor):
         provider = self.settings.provider
         if provider == AIProvider.RULE_BASED or not baseline.segments:
             return baseline
-        if provider != AIProvider.GEMINI:
-            raise AppError(ErrorCode.INVALID_INPUT, f"AI 제공자 '{provider.value}'는 아직 구현되지 않았습니다.")
-
         if self._refiner is None:
-            self._refiner = GeminiTranscriptRefiner(
-                api_key=self.settings.gemini_api_key,
-                model=self.settings.gemini_model,
-                client=self.gemini_client,
-                max_concurrency=self.settings.preprocessing_concurrency,
-                max_retries=self.settings.preprocessing_max_retries,
-                thinking_level=self.settings.preprocessing_thinking_level,
-                timeout_seconds=self.settings.gemini_timeout_seconds,
-                batch_segments=self.settings.preprocessing_batch_segments,
-                batch_characters=self.settings.preprocessing_batch_characters,
-            )
+            self._refiner = create_refiner(self.settings, self.gemini_client, gemini_factory=GeminiTranscriptRefiner)
         refiner = self._refiner
         try:
             corrected_texts = refiner.refine(baseline.segments)
-        except GeminiProcessingError as exc:
+        except AIProcessingError as exc:
             cause = exc.__cause__
-            code = getattr(cause, "code", None)
+            code = getattr(cause, "status_code", None) or getattr(cause, "code", None)
             # SDK 상세 메시지에는 요청 데이터가 포함될 수 있어 유형/숫자 코드만 기록합니다.
             logger.error(
-                "Gemini 자막 전처리 실패 — 모델 %s, 원인 %s, HTTP 코드 %s, 구분 %s",
-                self.settings.gemini_model,
+                "%s 자막 전처리 실패 — 모델 %s, 원인 %s, HTTP 코드 %s, 구분 %s",
+                self.settings.provider.value, self.settings.model,
                 type(cause).__name__ if cause is not None else type(exc).__name__,
                 code if isinstance(code, int) else "unknown",
-                "api_request" if str(exc) == "Gemini API 호출에 실패했습니다." else "response_validation",
+                "api_request" if exc.retryable or isinstance(code, int) else "response_validation",
             )
             if self.settings.fallback == AIFallbackPolicy.RULE_BASED:
                 # API 키·자막 원문·서비스 응답을 로그에 남기지 않습니다.
-                logger.warning("Gemini 전처리 실패로 규칙 기반 결과를 반환합니다 (%s).", type(exc).__name__)
-                return baseline.model_copy(update={"preprocessing_version": self.FALLBACK_VERSION})
-            raise AppError(ErrorCode.ANALYSIS_FAILED, "Gemini 자막 전처리에 실패했습니다.", retryable=exc.retryable) from exc
+                logger.warning("%s 전처리 실패로 규칙 기반 결과를 반환합니다 (%s).", self.settings.provider.value, type(exc).__name__)
+                return baseline.model_copy(update={"preprocessing_version": self.settings.fallback_version(self.FALLBACK_VERSION)})
+            raise AppError(ErrorCode.ANALYSIS_FAILED, f"{self.settings.provider.value} 자막 전처리에 실패했습니다.", retryable=exc.retryable) from exc
 
         corrected = tuple(
             ProcessedSegment(
