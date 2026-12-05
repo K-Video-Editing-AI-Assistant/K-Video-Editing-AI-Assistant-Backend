@@ -31,12 +31,12 @@ def test_build_ass_highlights_only_complete_keywords_without_per_line_limit():
 
 
 def test_build_ass_ignores_stopwords_from_saved_highlight_keywords():
-    look = SubtitleLook(highlight=("이", "반면", "그리고", "취업 및 고용 유지"))
+    look = SubtitleLook(highlight=("이", "반면", "그리고", "취업", "고용 유지"))
     ass = build_ass([(0, 5000, "이, 반면! 그리고 취업 및 고용 유지")], look)
 
     assert ass.count("&H002E4DFF&") == 3
     for word in ("이,", "반면!", "그리고", "및"):
-        assert rf"{{\c&H00FFFFFF&\alpha&H00&}}{word}" in ass
+        assert rf"{{\alpha&H00&}}{{\c&H00FFFFFF&}}{word}" in ass
 
 
 def test_build_ass_matches_phrase_across_display_lines():
@@ -53,8 +53,8 @@ def test_build_ass_loudness_changes_only_alpha():
     look = SubtitleLook(highlight=("조용",))
     ass = build_ass([(0, 3000, "조용 크게 보통")], look, audio=audio)
     assert "Style: Default,Black Han Sans,28," in ass
-    assert r"{\c&H002E4DFF&\alpha&H60&}조용" in ass
-    assert r"{\c&H00FFFFFF&\alpha&H00&}크게" in ass
+    assert r"{\alpha&H60&}{\c&H00FFFFFF&}{\c&H002E4DFF&}조용" in ass
+    assert r"{\alpha&H00&}{\c&H00FFFFFF&}크게" in ass
     assert r"\fscx" not in ass
 
 

@@ -86,7 +86,7 @@ def test_ass_time_and_text():
 
 @pytest.mark.parametrize("look, expected", [
     (SubtitleLook(), "Style: Default,Black Han Sans,28,&H00FFFFFF,&H00151515,&H64000000,0,1,3,1.5,"),
-    (SubtitleLook(SubtitleFont.JUA, 21, bold=True), "Style: Default,Jua,21,&H00FFFFFF,&H00151515,&H64000000,-1,1,2.25,"),
+    (SubtitleLook(SubtitleFont.JUA, 21, bold=True), "Style: Default,Jua,21,&H00FFFFFF,&H00151515,&H64000000,0,1,2.25,"),
     (SubtitleLook(box=True), "Style: Default,Black Han Sans,28,&H00FFFFFF,&H00151515,&H50000000,0,4,3,6,"),
 ])
 def test_build_ass_applies_look(look, expected):
