@@ -8,6 +8,7 @@
 - 실제 프로젝트/영상/자막 간의 참조 관계는 application 계층에서 검증합니다.
 """
 
+import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -196,20 +197,27 @@ TOPIC_TITLE_MIN_LENGTH = 12
 TOPIC_TITLE_MAX_LENGTH = 20
 
 
-def format_topic_title(title: str) -> str:
+def format_topic_title(title: str, *context: str) -> str | None:
     normalized = " ".join(title.split())
-    if len(normalized) < TOPIC_TITLE_MIN_LENGTH:
-        for suffix in (" 핵심 정리", " 관련 주요 내용 요약"):
-            expanded = (normalized + suffix).strip()
-            if TOPIC_TITLE_MIN_LENGTH <= len(expanded) <= TOPIC_TITLE_MAX_LENGTH:
-                return expanded
-        return "영상의 핵심 내용 정리"
+    # Recover the original title from older results that used fixed suffixes.
+    for suffix in (" 핵심 정리", " 관련 주요 내용 요약"):
+        if normalized.endswith(suffix) and len(normalized.removesuffix(suffix)) < TOPIC_TITLE_MIN_LENGTH:
+            normalized = normalized.removesuffix(suffix)
+            break
+    if normalized == "영상의 핵심 내용 정리":
+        normalized = ""
 
-    prefix = normalized[:TOPIC_TITLE_MAX_LENGTH]
-    if len(normalized) <= TOPIC_TITLE_MAX_LENGTH or normalized[TOPIC_TITLE_MAX_LENGTH].isspace():
-        return prefix
-    boundary = prefix.rfind(" ")
-    return prefix[:boundary] if boundary >= TOPIC_TITLE_MIN_LENGTH else prefix.rstrip()
+    # Only consider complete source sentences instead of slicing a long one.
+    candidates = [normalized]
+    for passage in context:
+        candidates.extend(re.split(r"(?<=[.!?。！？])\s+|[\r\n]+", passage))
+    for candidate in candidates:
+        candidate = " ".join(candidate.split()).rstrip(" .!?。！？…")
+        candidate = re.sub(r"(점검|확인|검토|대응|분석|개선|비교)[과와]$", r"\1", candidate)
+        candidate = re.sub(r" (및|그리고|또는|혹은)$", "", candidate)
+        if TOPIC_TITLE_MIN_LENGTH <= len(candidate) <= TOPIC_TITLE_MAX_LENGTH:
+            return candidate
+    return None
 
 
 class VideoAnalysis(ContractModel):

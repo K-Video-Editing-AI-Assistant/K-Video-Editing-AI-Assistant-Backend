@@ -88,9 +88,10 @@ def get_video_analysis(videoId: str, request: Request):
         ],
         topics=[
             AnalysisTopicResponse(
-                topicId=topic.id, title=format_topic_title(topic.title), query=topic.title,
+                topicId=topic.id, title=title, query=title,
             )
             for topic in analysis.topics[:MAX_VIDEO_TOPICS]
+            if (title := format_topic_title(topic.title, topic.description)) is not None
         ],
     ))
 
