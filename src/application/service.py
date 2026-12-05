@@ -422,12 +422,21 @@ class ApplicationService:
                       for start, end in ranges)
         self.plans.validate_clips(clips, (video,), self.get_project(video.project_id))
         try:
+            analysis = self.get_project_analysis(search.project_id)
+        except AppError as exc:
+            if exc.code != ErrorCode.NOT_FOUND:
+                raise
+            highlight_words = ()
+        else:
+            highlight_words = tuple(item.keyword for item in analysis.suggested_keywords[:30])
+        try:
             plan = ApprovedEditPlan(
                 id=new_id(), project_id=search.project_id, recommendation_id=recommendation_id,
                 version=1, clips=clips, subtitle_style=subtitle_style,
                 subtitles=subtitles, shorts_template=shorts_template, title_lines=title_lines,
                 subtitle_font=subtitle_font, subtitle_size=subtitle_size,
                 subtitle_bold=subtitle_bold, subtitle_box=subtitle_box,
+                highlight_words=highlight_words,
                 approved_at=utc_now(),
             )
         except ValueError as exc:
