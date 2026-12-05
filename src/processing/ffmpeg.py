@@ -251,11 +251,6 @@ def _ass_text(text: str) -> str:
     return " ".join(text.split())
 
 
-def _title_font_size(lines: tuple[str, ...]) -> int:
-    longest = max((len(line.strip()) for line in lines), default=1)
-    return min(_TITLE_SIZE, 680 // max(1, longest))
-
-
 def title_filters(
     template: ShortsTemplate, title_lines: tuple[str, ...], skip: frozenset[int] = frozenset(),
     background: str | None = None,
@@ -263,7 +258,7 @@ def title_filters(
     colors = _TEMPLATES[template]["title"]
     bg = background or _TEMPLATES[template]["bg"]
     return [
-        f"drawtext=fontfile=title.ttf:textfile=title_{i}.txt:expansion=none:fontsize={_title_font_size(title_lines)}"
+        f"drawtext=fontfile=title.ttf:textfile=title_{i}.txt:expansion=none:fontsize={_TITLE_SIZE}"
         f":fontcolor={colors[i]}:borderw=2:bordercolor={bg}:x=(w-text_w)/2:y={_TITLE_Y[i]}"
         for i in range(len(title_lines)) if i not in skip
     ]
@@ -277,14 +272,13 @@ def _ass_rgb(rgb: str) -> str:
 def build_title_ass(template: ShortsTemplate, lines: tuple[TitleRunLine, ...], background: str) -> str:
     colors = _TEMPLATES[template]["title"]
     border = _ass_rgb(background).rstrip("&")
-    font_size = _title_font_size(tuple("".join(run.text for run in line) for line in lines))
     script = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {SHORTS.width}",
         f"PlayResY: {SHORTS.height}", "WrapStyle: 2", "ScaledBorderAndShadow: yes", "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
-        f"Style: Title,Black Han Sans,{font_size},&H00FFFFFF,{border},&H00000000,0,1,2,0,8,0,0,0",
+        f"Style: Title,Black Han Sans,{_TITLE_SIZE},&H00FFFFFF,{border},&H00000000,0,1,2,0,8,0,0,0",
         "", "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
