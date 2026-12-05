@@ -215,6 +215,8 @@ def format_topic_title(title: str, *context: str) -> str | None:
         candidate = " ".join(candidate.split()).rstrip(" .!?。！？…")
         candidate = re.sub(r"(점검|확인|검토|대응|분석|개선|비교)[과와]$", r"\1", candidate)
         candidate = re.sub(r" (및|그리고|또는|혹은)$", "", candidate)
+        if re.search(r"(?: 대응한| 위한| 대한| 관한| 사후| 수능과| 감독과| 확보와 수능)$", candidate):
+            continue
         if TOPIC_TITLE_MIN_LENGTH <= len(candidate) <= TOPIC_TITLE_MAX_LENGTH:
             return candidate
     return None
