@@ -31,7 +31,7 @@ class _GeminiClip(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     video_id: str = Field(min_length=1)
-    segment_ids: list[str] = Field(min_length=1, max_length=20)
+    segment_ids: list[str] = Field(min_length=1)
     reason: str = Field(min_length=1, max_length=500)
 
 
