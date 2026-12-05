@@ -16,7 +16,7 @@ from core.interfaces import VideoEditor
 from core.keywords import matching_keyword_tokens, normalize_keyword_word
 from core.models import (
     ApprovedEditPlan, PlanClip, PlanSubtitle, RenderResult, ShortsTemplate, SubtitleFont,
-    Transcript, VideoAsset, new_id,
+    TitleRunLine, Transcript, VideoAsset, new_id,
 )
 from processing.files import probe_video
 
@@ -239,14 +239,49 @@ def _ass_text(text: str) -> str:
     return " ".join(text.split())
 
 
-def title_filters(template: ShortsTemplate, title_lines: tuple[str, ...]) -> list[str]:
+def title_filters(
+    template: ShortsTemplate, title_lines: tuple[str, ...], skip: frozenset[int] = frozenset(),
+    background: str | None = None,
+) -> list[str]:
     colors = _TEMPLATES[template]["title"]
-    bg = _TEMPLATES[template]["bg"]
+    bg = background or _TEMPLATES[template]["bg"]
     return [
         f"drawtext=fontfile=title.ttf:textfile=title_{i}.txt:expansion=none:fontsize={_TITLE_SIZE}"
         f":fontcolor={colors[i]}:borderw=2:bordercolor={bg}:x=(w-text_w)/2:y={_TITLE_Y[i]}"
-        for i in range(len(title_lines))
+        for i in range(len(title_lines)) if i not in skip
     ]
+
+
+def _ass_rgb(rgb: str) -> str:
+    hex_rgb = rgb[-6:]
+    return f"&H00{hex_rgb[4:6]}{hex_rgb[2:4]}{hex_rgb[:2]}&"
+
+
+def build_title_ass(template: ShortsTemplate, lines: tuple[TitleRunLine, ...], background: str) -> str:
+    colors = _TEMPLATES[template]["title"]
+    border = _ass_rgb(background).rstrip("&")
+    script = [
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {SHORTS.width}",
+        f"PlayResY: {SHORTS.height}", "WrapStyle: 2", "ScaledBorderAndShadow: yes", "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
+        f"Style: Title,Black Han Sans,{_TITLE_SIZE},&H00FFFFFF,{border},&H00000000,0,1,2,0,8,0,0,0",
+        "", "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    for index, line in enumerate(lines):
+        if not any(run.color for run in line):
+            continue
+        position = rf"{{\an8\pos({SHORTS.width // 2},{_TITLE_Y[index]})}}"
+        parts = [position]
+        for run in line:
+            color = _ass_rgb(run.color or colors[index])
+            # Keep spaces at color boundaries and escape ASS control characters.
+            text = run.text.replace(chr(92), "＼").replace("{", "(").replace("}", ")").replace(" ", r"\h")
+            parts.append(rf"{{\c{color}}}" + text)
+        script.append("Dialogue: 0,0:00:00.00,9:59:59.99,Title,,0,0,0,," + "".join(parts))
+    return "\n".join(script) + "\n"
 
 
 def _clip_audio(video: VideoAsset, clip: PlanClip) -> np.ndarray | None:
@@ -282,6 +317,8 @@ class FFmpegVideoEditor(VideoEditor):
         template = plan.shorts_template
         layout = SHORTS if template is not None else LANDSCAPE
         background = _TEMPLATES[template]["bg"] if template is not None else "0x000000"
+        if template is not None and plan.template_color is not None:
+            background = "0x" + plan.template_color[1:]
         look = SubtitleLook.of(plan)
         box_color = _TEMPLATES[template]["box"] if template is not None else "&H50000000"
         output_path = Path(output_path).resolve()
@@ -295,7 +332,16 @@ class FFmpegVideoEditor(VideoEditor):
                 shutil.copyfile(TITLE_FONT, folder / "title.ttf")
                 for i, line in enumerate(plan.title_lines):
                     (folder / f"title_{i}.txt").write_text(line.strip(), encoding="utf-8")
-                titles = title_filters(template, plan.title_lines)
+                colored_lines = frozenset(
+                    index for index, line in enumerate(plan.title_line_runs or ()) if any(run.color for run in line)
+                )
+                titles = title_filters(template, plan.title_lines, colored_lines, background)
+                if colored_lines and plan.title_line_runs is not None:
+                    shutil.copyfile(TITLE_FONT, folder / "fonts" / TITLE_FONT.name)
+                    (folder / "title.ass").write_text(
+                        build_title_ass(template, plan.title_line_runs, background), encoding="utf-8",
+                    )
+                    titles.append("ass=title.ass:fontsdir=fonts")
             pieces = []
             for index, clip in enumerate(plan.clips):
                 video = by_id[clip.video_id]
