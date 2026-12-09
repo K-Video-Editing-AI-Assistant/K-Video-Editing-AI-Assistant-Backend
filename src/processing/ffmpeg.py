@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
+from typing import Callable
 
 import numpy as np
 
@@ -312,6 +314,9 @@ def _clip_audio(video: VideoAsset, clip: PlanClip) -> np.ndarray | None:
 class FFmpegVideoEditor(VideoEditor):
     VERSION = "ffmpeg-editor-pop-v3"
 
+    def __init__(self, report_stage: Callable[[str, int], None] | None = None):
+        self.report_stage = report_stage
+
     def render(
         self, videos: tuple[VideoAsset, ...], transcripts: tuple[Transcript, ...],
         plan: ApprovedEditPlan, output_path: Path,
@@ -355,6 +360,18 @@ class FFmpegVideoEditor(VideoEditor):
                     )
                     titles.append("ass=title.ass:fontsdir=fonts")
             pieces = []
+            total_ms = sum(clip.end_ms - clip.start_ms for clip in plan.clips)
+            encoded_ms = 0
+            last_progress = 5
+
+            def report_encoding(out_time_us: int) -> None:
+                nonlocal last_progress
+                clip_ms = min(clip.end_ms - clip.start_ms, max(0, out_time_us) / 1000)
+                progress = 5 + int(85 * (encoded_ms + clip_ms) / total_ms)
+                if self.report_stage is not None and progress > last_progress:
+                    self.report_stage("rendering", progress)
+                    last_progress = progress
+
             for index, clip in enumerate(plan.clips):
                 video = by_id[clip.video_id]
                 if clip.end_ms > video.duration_ms:
@@ -385,12 +402,16 @@ class FFmpegVideoEditor(VideoEditor):
                             "-vf", video_filter,
                             "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
                             "-ar", "44100", "-ac", "2", "-movflags", "+faststart", str(piece)])
-                self._run(cmd, folder)
+                self._run(cmd, folder, report_encoding if self.report_stage is not None else None)
                 if not piece.exists() or piece.stat().st_size == 0:
                     raise AppError(ErrorCode.OUTPUT_INVALID, "추출 클립 파일이 생성되지 않았습니다.")
                 pieces.append(piece)
+                report_encoding((clip.end_ms - clip.start_ms) * 1000)
+                encoded_ms += clip.end_ms - clip.start_ms
             manifest = folder / "concat.txt"
             manifest.write_text("".join(f"file '{p.name}'\n" for p in pieces), encoding="utf-8")
+            if self.report_stage is not None:
+                self.report_stage("merging", 95)
             self._run([
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-f", "concat", "-safe", "0", "-i", str(manifest),
@@ -405,10 +426,48 @@ class FFmpegVideoEditor(VideoEditor):
         )
 
     @staticmethod
-    def _run(args: list[str], cwd: Path) -> None:
+    def _run(
+        args: list[str], cwd: Path, on_progress: Callable[[int], None] | None = None,
+    ) -> None:
         """Do not invoke a shell or execute LLM-generated commands."""
         try:
-            subprocess.run(args, capture_output=True, text=True, check=True, timeout=300, cwd=cwd)
+            if on_progress is None:
+                subprocess.run(args, capture_output=True, text=True, check=True, timeout=300, cwd=cwd)
+            else:
+                FFmpegVideoEditor._run_with_progress(args, cwd, on_progress)
         except (OSError, subprocess.SubprocessError) as exc:
             detail = getattr(exc, "stderr", "") or str(exc)
             raise AppError(ErrorCode.RENDER_FAILED, f"FFmpeg 실행 실패: {detail[-500:]}") from exc
+
+    @staticmethod
+    def _run_with_progress(args: list[str], cwd: Path, on_progress: Callable[[int], None]) -> None:
+        command = [args[0], "-nostdin", "-progress", "pipe:1", *args[1:]]
+        progress_path = cwd / "ffmpeg-progress.txt"
+        with progress_path.open("wb") as output, progress_path.open("rb") as reader, tempfile.TemporaryFile() as errors:
+            with subprocess.Popen(command, stdout=output, stderr=errors, cwd=cwd) as process:
+                deadline = monotonic() + 300
+                pending = b""
+                try:
+                    while True:
+                        remaining = deadline - monotonic()
+                        if remaining <= 0:
+                            raise subprocess.TimeoutExpired(command, 300)
+                        try:
+                            process.wait(timeout=min(0.5, remaining))
+                        except subprocess.TimeoutExpired:
+                            pass
+                        *lines, pending = (pending + reader.read()).split(b"\n")
+                        for line in lines:
+                            key, _, value = line.partition(b"=")
+                            if key == b"out_time_us" and value.lstrip(b"-").isdigit():
+                                on_progress(int(value))
+                        if process.returncode is not None:
+                            break
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                if process.returncode:
+                    errors.seek(0)
+                    raise subprocess.CalledProcessError(
+                        process.returncode, command, stderr=errors.read().decode(errors="replace"),
+                    )
