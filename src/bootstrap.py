@@ -51,13 +51,17 @@ def _make(registry: dict, selected: str, kind: str):
 def create_application(settings: Settings | None = None) -> ApplicationService:
     """Create the ApplicationService used by FastAPI, the test UI and tests."""
     settings = settings or Settings.from_env()
+    scheduler = JobScheduler(JobStore(settings.runtime_dir))
+    editor = _make(EDITORS, settings.editor_backend, "영상 편집")
+    if isinstance(editor, FFmpegVideoEditor):
+        editor.report_stage = scheduler.report_stage
     return ApplicationService(
         store=ProjectStore(settings.runtime_dir),
-        scheduler=JobScheduler(JobStore(settings.runtime_dir)),
+        scheduler=scheduler,
         transcriber=_make(TRANSCRIBERS, settings.transcriber_backend, "음성 인식"),
         preprocessor=_make(PREPROCESSORS, settings.preprocessor_backend, "자막 전처리"),
         analyzer=_make(ANALYZERS, settings.analyzer_backend, "영상 분석"),
         project_analyzer=_make(PROJECT_ANALYZERS, settings.project_analyzer_backend, "프로젝트 분석"),
         recommender=_make(RECOMMENDERS, settings.recommender_backend, "구간 추천"),
-        editor=_make(EDITORS, settings.editor_backend, "영상 편집"),
+        editor=editor,
     )

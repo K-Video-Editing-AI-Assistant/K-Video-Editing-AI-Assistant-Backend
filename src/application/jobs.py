@@ -104,13 +104,14 @@ class JobScheduler:
                 raise AppError(ErrorCode.STORAGE_FAILED, "작업을 등록하지 못했습니다.") from exc
         return status
 
-    def report_stage(self, stage: str) -> None:
+    def report_stage(self, stage: str, progress: int = 0) -> None:
         """현재 작업의 단계를 파일에 저장합니다. 동기 실행에서는 기록하지 않습니다."""
         job_id = self.current_job.get()
         if job_id is not None:
             current = self.store.load(job_id)
             self.store.save(JobStatus.model_validate({
-                **current.model_dump(), "stage": stage, "updated_at": utc_now(),
+                **current.model_dump(), "stage": stage,
+                "progress": max(current.progress, min(progress, 99)), "updated_at": utc_now(),
             }))
 
     def get(self, job_id: str) -> JobStatus:

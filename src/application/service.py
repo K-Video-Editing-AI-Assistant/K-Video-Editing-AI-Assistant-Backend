@@ -111,7 +111,7 @@ class ApplicationService:
         video = self.get_video(project_id, video_id)
         started = perf_counter()
         logger.info("자막 추출 단계 시작")
-        self.scheduler.report_stage("transcribing")
+        self.scheduler.report_stage("transcribing", 10)
         try:
             transcript = self.store.video_data(project_id, video.id, "transcript")
             if transcript.transcriber_version != self.transcriber.VERSION:
@@ -128,7 +128,7 @@ class ApplicationService:
 
         started = perf_counter()
         logger.info("자막 전처리 단계 시작")
-        self.scheduler.report_stage("preprocessing")
+        self.scheduler.report_stage("preprocessing", 65)
         try:
             processed = self.store.video_data(project_id, video.id, "processed")
             if processed.source_transcript_id != transcript.id or processed.preprocessing_version != getattr(self.preprocessor, "cache_version", self.preprocessor.VERSION):
@@ -144,7 +144,7 @@ class ApplicationService:
 
         started = perf_counter()
         logger.info("요약·주제 분석 단계 시작")
-        self.scheduler.report_stage("analyzing")
+        self.scheduler.report_stage("analyzing", 85)
         try:
             analysis = self.store.video_data(project_id, video.id, "analysis")
             if (analysis.transcript_id != transcript.id
@@ -443,6 +443,7 @@ class ApplicationService:
             self.plans.validate_clips(approved.clips, videos, project)
             transcripts = tuple(self.get_transcript(project.id, video.id) for video in videos)
             destination = self.store.output_path(project.id, approved)
+            self.scheduler.report_stage("rendering", 5)
             result = self.editor.render(videos, transcripts, approved, destination)
             if (result.project_id != project.id or result.plan_id != approved.id
                     or result.plan_version != approved.version
@@ -507,7 +508,7 @@ class ApplicationService:
         self.store.save_plan(plan)
 
         def generate() -> str:
-            self.scheduler.report_stage("rendering")
+            self.scheduler.report_stage("rendering", 5)
             destination = self.store.output_path(video.project_id, plan)
             result = self.editor.render((video,), (transcript,) if transcript is not None else (), plan, destination)
             if (result.project_id != plan.project_id or result.plan_id != plan.id

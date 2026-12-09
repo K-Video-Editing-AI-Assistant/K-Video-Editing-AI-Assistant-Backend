@@ -60,8 +60,16 @@ def pixel_at(path, seconds):
     return tuple(output)
 
 
-def test_real_render_api_orders_clips_and_serves_playable_mp4(real_render_client, tmp_path):
+def test_real_render_api_orders_clips_and_serves_playable_mp4(real_render_client, tmp_path, monkeypatch):
     client, service, video, recommendation_id = real_render_client
+    updates = []
+    save_job = service.scheduler.store.save
+
+    def record_job(job):
+        save_job(job)
+        updates.append(job.progress)
+
+    monkeypatch.setattr(service.scheduler.store, "save", record_job)
     response = client.post(f"/api/videos/{video.id}/renders", json={
         "recommendationId": recommendation_id,
         "clips": [{"startSeconds": 4, "endSeconds": 6}, {"startSeconds": 0, "endSeconds": 1}],
@@ -73,6 +81,10 @@ def test_real_render_api_orders_clips_and_serves_playable_mp4(real_render_client
     job = client.get(f"/api/jobs/{job_id}").json()["data"]
     assert job["state"] == "succeeded", job
     assert job["progress"] == 100
+    assert updates == sorted(updates)
+    assert updates[:3] == [0, 0, 5]
+    assert 61 in updates  # The first clip is two thirds of the output duration.
+    assert updates[-3:] == [90, 95, 100]
     result = client.get(f'/api/videos/{video.id}/renders/{job["resultRef"]}')
     assert result.status_code == 200
     data = result.json()["data"]
