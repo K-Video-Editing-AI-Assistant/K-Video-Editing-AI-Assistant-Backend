@@ -190,12 +190,19 @@ class LLMContentAnalyzer(ContentAnalyzer):
                 gemini_factory=GeminiStructuredGenerator,
             )
         generator = self._generator
+        response_received = False
         try:
             response = generator.generate(self._prompt(transcript), _GeminiVideoAnalysis)
+            response_received = True
             return self._from_gemini(transcript, response, self.settings.model).model_copy(
                 update={"analyzer_version": self.cache_version},
             )
         except (AIProcessingError, ValueError) as exc:
+            if response_received:
+                logger.warning(
+                    "%s 영상 분석 결과 검증 실패 — 모델 %s, 원인 %s",
+                    self.settings.provider.value, self.settings.model, type(exc).__name__,
+                )
             if self.settings.fallback == AIFallbackPolicy.RULE_BASED:
                 logger.warning("%s 영상 분석 실패로 규칙 기반 결과를 사용합니다 (%s).", self.settings.provider.value, type(exc).__name__)
                 return baseline.model_copy(update={"analyzer_version": self.settings.fallback_version(self.FALLBACK_VERSION)})

@@ -406,8 +406,10 @@ class GeminiStructuredGenerator:
         3.8 Flash에서 지원되지 않는 sampling 설정은 전달하지 않습니다.
         """
         if len(prompt) > self.MAX_PROMPT_CHARS:
+            logger.warning("Gemini 구조화 요청 입력 제한 초과 — 모델 %s, 입력 %d자, 제한 %d자", self.model, len(prompt), self.MAX_PROMPT_CHARS)
             raise GeminiProcessingError("Gemini 입력 길이 제한을 초과했습니다.")
 
+        phase = "request"
         try:
             response = self.client.models.generate_content(
                 model=self.model,
@@ -420,11 +422,21 @@ class GeminiStructuredGenerator:
                     ),
                 },
             )
+            phase = "response_validation"
             _log_usage(response)
             text = response.text
             if not text:
+                phase = "empty_response"
                 raise ValueError("empty response")
             return schema.model_validate_json(text)
         except Exception as exc:
             # 오류 응답에 자막, 모델 출력, API 인증 정보가 담길 수 있으므로 상세 문자열을 노출하지 않습니다.
+            code = getattr(exc, "status_code", None)
+            if not isinstance(code, int):
+                code = getattr(exc, "code", None)
+            logger.warning(
+                "Gemini 구조화 요청 실패 — 모델 %s, 스키마 %s, 단계 %s, 원인 %s, HTTP 코드 %s",
+                self.model, schema.__name__, phase, type(exc).__name__,
+                code if isinstance(code, int) else "unknown",
+            )
             raise GeminiProcessingError("Gemini 구조화 응답 생성 또는 검증에 실패했습니다.") from exc
